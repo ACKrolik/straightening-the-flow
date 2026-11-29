@@ -2,7 +2,7 @@
 
 Why do the samples from a flow-matching model bunch up in the middle of eight well-separated clusters when you take one Euler step? With independent training pairs, the noise at the start of sampling gives no information about its paired data point. The best one-step prediction is the mean of the data. Reflow pairs each starting point with the endpoint the first model generates from it. On these five datasets, that change makes the paths straighter and reduces one-step error.
 
-Download [the standalone HTML](docs/index.html) and open it in a browser. Start with eight Gaussians and switch from one Euler step to 16. The faint background points show the target distribution, and both models start from the same noise. The page works offline.
+[Open the interactive demo](https://ackrolik.github.io/straightening-the-flow/). Start with eight Gaussians and switch from one Euler step to 16. The faint background points show the target distribution, and both models start from the same noise. For offline use, download [the standalone HTML](docs/index.html) and open it in a browser.
 
 ![Flow matching concentrates near the center while reflow reaches the eight clusters.](assets/one-step.gif)
 
