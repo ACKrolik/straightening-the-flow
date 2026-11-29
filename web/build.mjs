@@ -33,6 +33,12 @@ for (const d of order) {
     reflow_one_in: metrics[d].pairs.reflow.conflicts > 0 ? Math.round(1 / metrics[d].pairs.reflow.conflicts / 1000) * 1000 : null,
   };
 }
+for (const d of order) derived[d].ot_slowdown = metrics[d].models.ot.train_seconds / metrics[d].models.fm.train_seconds;
+const fmx = order.map((d) => metrics[d].models.fm.excess_length), rfx = order.map((d) => metrics[d].models.rf2.excess_length);
+derived.max_excess = Math.max(...fmx);
+derived.max_rf2_excess = Math.max(...rfx);
+const others = order.filter((d) => d !== "eight").map((d) => derived[d].onestep_ratio);
+derived.min_ratio = Math.min(...others); derived.max_ratio = Math.max(...others);
 const ctx = { ...metrics, config, derived };
 
 // ---------- template ----------
@@ -50,6 +56,7 @@ function format(v, f) {
   if (/^pct\d$/.test(f)) return `${(100 * v).toFixed(+f[3])}%`;
   if (f === "x0") return `${Math.round(v)} times`;
   if (f === "int") return Math.round(v).toLocaleString("en-US");
+  if (f === "x0") return `${Math.round(v)} times`;
   throw new Error(`unknown format ${f}`);
 }
 let html = read("web/src/index.html");

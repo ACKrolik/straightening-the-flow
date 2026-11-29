@@ -4,3 +4,4 @@ __pycache__/
 node_modules/
 web/build/
 .DS_Store
+web/dist/

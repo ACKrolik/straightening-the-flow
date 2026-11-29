@@ -783,10 +783,125 @@
     drawLossChart();
   }
 
+
+  // ================================================================= Figure 6: draw your own data
+  const DRAW_WORKER = `
+    self.onmessage = (e) => {
+      const run = FlowEngine.createDrawRun(e.data.points, e.data.opts);
+      let st;
+      do { st = run.tick(150); self.postMessage(st); } while (!st.done);
+    };`;
+  const drawS = { points: [], fm: null, rf: null, K: 1, running: false, stale: false, noise: null, cache: {} };
+  const DRAW_OPTS = { fmSteps: 3200, rfSteps: 1800, width: 64, batch: 128, seed: 3 };
+  function smileyPoints() {
+    const r = FlowEngine.mulberry32(11), pts = [];
+    const g = () => Math.sqrt(-2 * Math.log(Math.max(r(), 1e-12))) * Math.cos(2 * Math.PI * r());
+    for (let i = 0; i < 700; i++) { const a = 2 * Math.PI * r(); pts.push(2.2 * Math.cos(a) + 0.05 * g(), 2.2 * Math.sin(a) + 0.05 * g()); }
+    for (const cx of [-0.8, 0.8]) for (let i = 0; i < 160; i++) pts.push(cx + 0.13 * g(), 0.75 + 0.2 * g());
+    for (let i = 0; i < 380; i++) { const a = Math.PI * (1.15 + 0.7 * r()); pts.push(1.3 * Math.cos(a) + 0.05 * g(), 0.05 + 1.3 * Math.sin(a) + 0.05 * g()); }
+    return pts;
+  }
+  function drawInput() {
+    const g = fitCanvas($("draw-in")), { ctx, dpr } = g;
+    drawGrid(g);
+    const spr = dotSprite(INK.ink2, 2.4 * dpr), hd = spr.width / 2, P = drawS.points;
+    for (let i = 0; i < P.length; i += 2) ctx.drawImage(spr, g.sx(P[i]) - hd, g.sy(P[i + 1]) - hd);
+    const n = P.length / 2;
+    $("draw-read-in").innerHTML = n ? `<span class="val">${n.toLocaleString("en-US")}</span> points. Drag in the panel to add more.` : "Drag in the panel to draw points.";
+    $("draw-train").disabled = drawS.running || n < 20;
+  }
+  function sampleDataPoints(n, seed) {
+    const r = FlowEngine.mulberry32(seed), P = drawS.points, N = P.length / 2, out = new Float32Array(2 * n);
+    const g = () => Math.sqrt(-2 * Math.log(Math.max(r(), 1e-12))) * Math.cos(2 * Math.PI * r());
+    for (let i = 0; i < n; i++) { const j = Math.floor(r() * N); out[2 * i] = P[2 * j] + 0.06 * g(); out[2 * i + 1] = P[2 * j + 1] + 0.06 * g(); }
+    return out;
+  }
+  function drawResult(which) {
+    const model = drawS[which], cv = $(`draw-${which}`), g = fitCanvas(cv), { ctx, dpr } = g;
+    drawGrid(g);
+    const P = drawS.points, dspr = dotSprite(INK.data, 2.2 * dpr), dh = dspr.width / 2;
+    for (let i = 0; i < P.length; i += 2) ctx.drawImage(dspr, g.sx(P[i]) - dh, g.sy(P[i + 1]) - dh);
+    if (!model) return;
+    const K = drawS.K, n = 700, key = `${which}|${K}`;
+    let path = drawS.cache[key];
+    if (!path) { path = FlowEngine.eulerPath(model, drawS.noise, n, K); drawS.cache[key] = path; }
+    const col = which === "fm" ? COLOR.fm : COLOR.rf2, N2 = 2 * n;
+    ctx.strokeStyle = col; ctx.globalAlpha = 0.16; ctx.lineWidth = dpr; ctx.beginPath();
+    for (let p = 0; p < n; p += 3) {
+      ctx.moveTo(g.sx(path[2 * p]), g.sy(path[2 * p + 1]));
+      for (let k = 1; k <= K; k++) ctx.lineTo(g.sx(path[k * N2 + 2 * p]), g.sy(path[k * N2 + 2 * p + 1]));
+    }
+    ctx.stroke(); ctx.globalAlpha = 1;
+    const spr = dotSprite(col, 2.9 * dpr), hd = spr.width / 2, end = path.subarray(K * N2);
+    for (let p = 0; p < n; p++) ctx.drawImage(spr, g.sx(end[2 * p]) - hd, g.sy(end[2 * p + 1]) - hd);
+    const err = FlowEngine.slicedW1(end, sampleDataPoints(n, 21), n), floor = FlowEngine.slicedW1(sampleDataPoints(n, 22), sampleDataPoints(n, 23), n);
+    $(`draw-read-${which}`).innerHTML = `Sample error <span class="val">${fmt(err)}</span> after ${K} step${K > 1 ? "s" : ""} (floor ${fmt(floor)})` + (drawS.stale ? ". Trained on an earlier drawing." : "");
+  }
+  function redrawResults() { drawResult("fm"); drawResult("rf"); }
+  function trainerFromWeights(w) { const tr = new FlowEngine.Trainer({ width: DRAW_OPTS.width }); tr.importArrays(w); return tr.toMLP(); }
+  function onProgress(st) {
+    const label = { fm: "Training flow matching", pairs: "Building reflow pairs from its outputs", rf: "Training the reflowed model", done: "Done" }[st.phase];
+    const frac = st.phase === "fm" ? 0.62 * (st.step / st.total) : st.phase === "pairs" ? 0.62 : st.phase === "rf" ? 0.66 + 0.34 * (st.step / st.total) : 1;
+    $("draw-bar").style.width = `${(100 * frac).toFixed(1)}%`;
+    $("draw-status").textContent = st.done ? "Done. Change the number of steps to compare." :
+      `${label}${st.phase === "fm" || st.phase === "rf" ? `, step ${st.step.toLocaleString("en-US")} of ${st.total.toLocaleString("en-US")}, loss ${st.loss.toFixed(3)}` : ""}`;
+    if (st.fmWeights) { drawS.fm = trainerFromWeights(st.fmWeights); drawS.cache = {}; drawResult("fm"); }
+    if (st.rfWeights) { drawS.rf = trainerFromWeights(st.rfWeights); drawS.cache = {}; drawResult("rf"); }
+    if (st.done) { drawS.running = false; $("draw-train").disabled = false; $("draw-train").textContent = "Train again"; }
+  }
+  function startTraining() {
+    if (drawS.running || drawS.points.length < 40) return;
+    drawS.running = true; drawS.stale = false; drawS.fm = drawS.rf = null; drawS.cache = {};
+    $("draw-train").disabled = true; redrawResults();
+    $("draw-read-fm").textContent = "Training…"; $("draw-read-rf").textContent = "Waiting for flow matching…";
+    const pts = Float32Array.from(drawS.points);
+    try {
+      const src = $("engine-src").textContent + "\n" + DRAW_WORKER;
+      const w = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+      let heard = false;
+      w.onmessage = (e) => { heard = true; onProgress(e.data); if (e.data.done) w.terminate(); };
+      w.postMessage({ points: pts, opts: DRAW_OPTS });
+      setTimeout(() => { if (!heard) { w.terminate(); runDrawOnMain(pts); } }, 3000);
+    } catch (err) { runDrawOnMain(pts); }
+  }
+  function runDrawOnMain(pts) {
+    const run = FlowEngine.createDrawRun(pts, DRAW_OPTS);
+    const tick = () => { const st = run.tick(14); onProgress(st); if (!st.done) requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  }
+  function setupDraw() {
+    drawS.points = smileyPoints(); drawS.noise = FlowEngine.gaussianNoise(700, 5);
+    const cv = $("draw-in");
+    const add = (e) => {
+      const r = cv.getBoundingClientRect(), x = ((e.clientX - r.left) / r.width) * 2 * R - R, y = R - ((e.clientY - r.top) / r.height) * 2 * R;
+      for (let i = 0; i < 4; i++) {
+        const a = Math.random() * 2 * Math.PI, d = 0.12 * Math.sqrt(Math.random());
+        drawS.points.push(clamp(x + d * Math.cos(a), -3, 3), clamp(y + d * Math.sin(a), -3, 3));
+      }
+      if (drawS.fm) drawS.stale = true;
+      drawInput();
+    };
+    let down = false;
+    cv.addEventListener("pointerdown", (e) => { down = true; cv.setPointerCapture(e.pointerId); add(e); });
+    cv.addEventListener("pointermove", (e) => { if (down) add(e); });
+    cv.addEventListener("pointerup", () => { down = false; if (drawS.fm) redrawResults(); });
+    $("draw-clear").addEventListener("click", () => { drawS.points = []; if (drawS.fm) drawS.stale = true; drawInput(); redrawResults(); });
+    $("draw-smile").addEventListener("click", () => { drawS.points = smileyPoints(); if (drawS.fm) drawS.stale = true; drawInput(); redrawResults(); });
+    $("draw-train").addEventListener("click", startTraining);
+    for (const b of $("draw-steps").children) b.addEventListener("click", () => {
+      drawS.K = +b.dataset.v;
+      for (const c of $("draw-steps").children) c.setAttribute("aria-pressed", String(c === b));
+      redrawResults();
+    });
+    new ResizeObserver(() => { drawInput(); redrawResults(); }).observe(cv);
+    drawInput(); redrawResults();
+  }
+
   // ---------------------------------------------------------------- boot
   setupHero();
   setupPairs();
   setupProbe();
   setupLoss();
   setupSteps();
+  setupDraw();
 })();

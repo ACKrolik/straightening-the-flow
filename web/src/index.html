@@ -143,7 +143,7 @@
 
 <div class="prose">
 
-<p>So curvature is built into flow matching with random pairs. The exact solution's paths are on average {{eight.models.exact.excess_length:pct0}} longer than the straight line between their endpoints. The trained network's are {{eight.models.fm.excess_length:pct0}} longer, so the network has learned the curved field faithfully, and the bend is no fault of the training. The averaging is visible in the training loss too. Flow matching's loss on eight Gaussians stops at {{eight.models.fm.final_loss:f2}}. That is the irreducible part of equation (2), $\mathbb E\lVert \varepsilon - x - v^\star\rVert^2 = {{eight.irreducible_loss:f2}}$, which we can compute exactly here. It measures how much the crossing lines disagree, and no network can go below it. Reflow's loss falls to {{eight.models.rf2.final_loss:f4}}.</p>
+<p>So curvature is built into flow matching with random pairs. The exact solution's paths are on average {{eight.models.exact.excess_length:pct0}} longer than the straight line between their endpoints. The trained network's are {{eight.models.fm.excess_length:pct0}} longer, so the network has learned the curved field faithfully, and the bend is no fault of the training. On the other datasets the detours are longer still, up to {{derived.max_excess:pct0}} on the rings, while one round of reflow brings every dataset under {{derived.max_rf2_excess:pct1}}. The averaging is visible in the training loss too. Flow matching's loss on eight Gaussians stops at {{eight.models.fm.final_loss:f2}}. That is the irreducible part of equation (2), $\mathbb E\lVert \varepsilon - x - v^\star\rVert^2 = {{eight.irreducible_loss:f2}}$, which we can compute exactly here. It measures how much the crossing lines disagree, and no network can go below it. Reflow's loss falls to {{eight.models.rf2.final_loss:f4}}.</p>
 
 </div>
 
@@ -186,7 +186,7 @@
 
 <div class="prose">
 
-<p>Three things stand out. First, at one or two evaluations, flow matching's error is {{derived.eight.onestep_ratio:x0}} reflow's on eight Gaussians, and the gap is similar on every dataset. Second, a better solver does not rescue it. Heun's method helps flow matching at moderate budgets, but with one step (two evaluations) it still lands near the mean. The problem is not how accurately the ODE is solved but where the ODE goes. Third, a second round of reflow buys little. The paths are already nearly straight after one, as Table 1 shows.</p>
+<p>Three things stand out. First, with one evaluation, flow matching's error is {{derived.eight.onestep_ratio:x0}} reflow's on eight Gaussians, and between {{derived.min_ratio:int}} and {{derived.max_ratio:int}} times on the other datasets. Second, a better solver does not rescue it. Heun's method helps flow matching at moderate budgets, but with one step (two evaluations) it still lands near the mean. The problem is not how accurately the ODE is solved but where the ODE goes. Third, a second round of reflow buys little. The paths are already nearly straight after one, as Table 1 shows.</p>
 
 </div>
 
@@ -209,9 +209,43 @@
 
 <h3>A cheaper alternative: pair well from the start</h3>
 
-<p>Instead of training twice, one can choose better pairs during the first training run. Minibatch optimal transport (Tong et al., 2024; Pooladian et al., 2023) draws a batch of data and a batch of noise, then pairs them by solving an assignment problem that minimizes total squared distance. These pairs also rarely conflict ({{eight.pairs.minibatch_ot.conflicts:pct2}} on eight Gaussians, against {{eight.pairs.independent.conflicts:pct1}} for random pairs), and the resulting model, plotted in amber in Figure 5, gets most of reflow's benefit with no second training run. Its one-step error is {{eight.models.ot.euler.1:f3}}, against {{eight.models.rf2.euler.1:f3}} for reflow. The price is an assignment problem per batch, which here roughly tripled training time, and the guarantee is weaker. A batch is a tiny sample of the full distribution, and in high dimensions batch-level matchings get much worse at approximating the true optimal pairing, so the straightening it buys shrinks.</p>
+<p>Instead of training twice, one can choose better pairs during the first training run. Minibatch optimal transport (Tong et al., 2024; Pooladian et al., 2023) draws a batch of data and a batch of noise, then pairs them by solving an assignment problem that minimizes total squared distance. These pairs also rarely conflict ({{eight.pairs.minibatch_ot.conflicts:pct2}} on eight Gaussians, against {{eight.pairs.independent.conflicts:pct1}} for random pairs), and the resulting model, plotted in amber in Figure 5, gets most of reflow's benefit with no second training run. Its one-step error is {{eight.models.ot.euler.1:f3}}, against {{eight.models.rf2.euler.1:f3}} for reflow. The price is an assignment problem for every batch. Solved exactly on a CPU, as here, that made training about {{derived.eight.ot_slowdown:int}} times slower on eight Gaussians; approximate solvers on a GPU cost far less. The guarantee is also weaker. A batch is a tiny sample of the full distribution, and in high dimensions batch-level matchings get much worse at approximating the true optimal pairing, so the straightening it buys shrinks.</p>
 
 <p>At scale, reflow is one ingredient of InstaFlow (Liu et al., 2024), which reflows Stable Diffusion and then distills the result into a model that generates an image in a single step.</p>
+
+<h2>Try it on your own data</h2>
+
+<p>Draw any shape in the left panel, or keep the smiley, then press <i>Train</i>. Your browser trains a small flow-matching model on your points, builds reflow pairs from that model's own outputs, and retrains: the same recipe as above with a smaller network (64 units per layer) and fewer steps. On a laptop it takes well under a minute, and the bar shows where it is.</p>
+
+</div>
+
+<figure class="wide" id="fig-draw">
+  <div class="draw-wrap">
+    <div class="panel">
+      <div class="panel-head"><span class="name"><span class="key dot" style="background:var(--ink-2)"></span>Your data</span><span><button class="btn btn-small" id="draw-smile" type="button">Smiley</button> <button class="btn btn-small" id="draw-clear" type="button">Clear</button></span></div>
+      <canvas id="draw-in" role="img" aria-label="Drawing area for your own data"></canvas>
+      <div class="readout" id="draw-read-in"></div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><span class="name"><span class="key" style="background:var(--fm)"></span>Flow matching</span></div>
+      <canvas id="draw-fm" role="img" aria-label="Samples from flow matching trained on your data"></canvas>
+      <div class="readout" id="draw-read-fm">Not trained yet.</div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><span class="name"><span class="key" style="background:var(--rf)"></span>After one round of reflow</span></div>
+      <canvas id="draw-rf" role="img" aria-label="Samples from the reflowed model trained on your data"></canvas>
+      <div class="readout" id="draw-read-rf">Not trained yet.</div>
+    </div>
+  </div>
+  <div class="controls">
+    <div class="control"><button class="btn btn-primary" id="draw-train" type="button">Train</button></div>
+    <div class="control" style="min-width:16rem;flex:1"><span class="label" id="draw-status" role="status">Ready to train on your data.</span><div class="progress"><span id="draw-bar"></span></div></div>
+    <div class="control"><span class="label" id="lab-draw-steps">Euler steps</span><div class="seg" id="draw-steps" role="group" aria-labelledby="lab-draw-steps"><button type="button" data-v="1" aria-pressed="true">1</button><button type="button" data-v="2" aria-pressed="false">2</button><button type="button" data-v="4" aria-pressed="false">4</button><button type="button" data-v="8" aria-pressed="false">8</button><button type="button" data-v="32" aria-pressed="false">32</button></div></div>
+  </div>
+  <figcaption><b>Figure 6.</b> Training runs on this page, in a background thread, with no server involved. Your points are blurred slightly (Gaussian, standard deviation 0.06) to make a smooth distribution. Flow matching trains for 3,200 steps on batches of 128 points. Reflow builds 2,048 pairs with 16 Runge–Kutta steps each, then trains for 1,800 more steps from the flow-matching weights. With this small budget the samples are blurrier than in the figures above, but the comparison is the same: one step of flow matching collapses toward the middle, and one step of the reflowed model does about as well as many steps of flow matching. Errors compare 700 samples against 700 points drawn from your data. The floor compares two independent draws of your data.</figcaption>
+</figure>
+
+<div class="prose">
 
 <h2>Methods</h2>
 

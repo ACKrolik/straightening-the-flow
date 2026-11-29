@@ -278,6 +278,11 @@ details.table-view { margin-top: 0.8rem; font-size: 0.84rem; }
 details.table-view summary { cursor: pointer; color: var(--ink-2); }
 
 /* playground */
+.btn-small { font-size: 0.76rem; padding: 0.15rem 0.55rem; }
+.btn-primary { background: var(--ink); color: var(--surface); border-color: var(--ink); padding: 0.4rem 1.2rem; }
+.btn-primary:hover { background: #2b3448; }
+.btn:disabled { opacity: 0.5; cursor: default; }
+#draw-in { cursor: crosshair; }
 .draw-wrap { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.25rem; }
 @media (max-width: 900px) { .draw-wrap { grid-template-columns: 1fr; } }
 .progress { height: 3px; background: var(--grid); border-radius: 2px; overflow: hidden; margin-top: 0.5rem; }
