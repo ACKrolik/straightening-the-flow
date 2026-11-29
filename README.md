@@ -1,4 +1,4 @@
-# Straightening the flow
+# One-Step Sampling in Flow Matching
 
 Why do the samples from a flow-matching model bunch up in the middle of eight well-separated clusters when you take one Euler step? With independent training pairs, the noise at the start of sampling gives no information about its paired data point. The best one-step prediction is the mean of the data. Reflow pairs each starting point with the endpoint the first model generates from it. On these five datasets, that change makes the paths straighter and reduces one-step error.
 
@@ -17,7 +17,7 @@ Each entry in the error columns is a sliced Wasserstein distance between 5,000 g
 | Eight Gaussians | 0.016 | 1.246 | **0.036** | 0.030 | 0.049 | 0.021 | 80% → 0.1% |
 | Two moons | 0.014 | 0.897 | **0.031** | 0.029 | 0.043 | 0.030 | 101% → 0.2% |
 | Checkerboard | 0.026 | 0.951 | **0.039** | 0.037 | 0.047 | 0.037 | 171% → 0.1% |
-| Spiral | 0.022 | 0.907 | **0.033** | 0.033 | 0.037 | 0.034 | 219% → 0.0% |
+| Spiral | 0.022 | 0.907 | **0.033** | 0.033 | 0.037 | 0.034 | 219% → 0.03% |
 | Rings | 0.024 | 1.055 | **0.051** | 0.049 | 0.037 | 0.046 | 264% → 0.5% |
 
 On eight Gaussians, the exact velocity field and the learned field both give paths about 80% longer than the direct distance between their endpoints. Under the exact field, one Euler step maps every noise sample to the origin. The trained model lands an average of 0.055 units from the held-out mean. The additional training cost of reflow is 60,000 generated endpoints and 5,000 weight updates per round.

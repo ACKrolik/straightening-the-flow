@@ -291,7 +291,8 @@
       const e = errAt(ds, m, "euler", K);
       $(`hero-read-${m}`).innerHTML = `Sample error <span class="val">${fmt(e)}</span> after ${K} step${K > 1 ? "s" : ""}`;
     }
-    $("hero-floor").textContent = `Two independent sets of 5,000 real points gave an error of ${fmt(M(ds).floor)} on this dataset.`;
+    $("hero-step-count").textContent = K;
+    $("hero-floor").textContent = `For reference, two samples of real data differ by ${fmt(M(ds).floor)} on this dataset.`;
     hero.needsDraw = true;
     prefetchHero();
   }
@@ -388,7 +389,7 @@
 
   // ---------------------------------------------------------------- the steps ruler
   function buildRuler(svg, values, get, set) {
-    const W = Math.max(220, Math.round(svg.getBoundingClientRect().width) || 300), H = 54, x0 = 12, x1 = W - 14, base = 22;
+    const W = Math.round(svg.getBoundingClientRect().width) || 300, H = 44, x0 = 12, x1 = W - 14, base = 15;
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.innerHTML = "";
     const lmax = Math.log2(values[values.length - 1]);
     const X = (v) => x0 + ((x1 - x0) * Math.log2(v)) / lmax;
@@ -409,7 +410,10 @@
       labels.forEach((t, i) => {
         const selected = values[i] === v;
         t.classList.toggle("on", selected);
-        t.style.display = W >= 350 || selected || Number.isInteger(Math.log2(values[i])) ? "" : "none";
+        const regularTick = W >= 350 || Number.isInteger(Math.log2(values[i]));
+        const labelGap = (String(values[i]).length + String(v).length) * 3.5 + 4;
+        const hasRoom = Math.abs(X(values[i]) - X(v)) >= labelGap;
+        t.style.display = selected || (regularTick && hasRoom) ? "" : "none";
       });
       svg.setAttribute("aria-valuenow", v); svg.setAttribute("aria-valuetext", `${v} step${v > 1 ? "s" : ""}`);
       svg.setAttribute("aria-valuemin", values[0]); svg.setAttribute("aria-valuemax", values[values.length - 1]);
@@ -604,15 +608,81 @@
   function seriesKey(k) {
     return `<svg class="series-key" width="30" height="10" viewBox="0 0 30 10" aria-hidden="true" focusable="false"><path d="M1 5h28" fill="none" stroke="${COLOR[k]}" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="${seriesDash[k]}"/></svg>`;
   }
-  function legend(container, keys, hidden, onToggle) {
-    container.innerHTML = "";
-    for (const k of keys) {
-      const b = document.createElement("button"); b.type = "button";
-      b.setAttribute("aria-pressed", String(!hidden.has(k)));
-      b.innerHTML = `${seriesKey(k)}${NAME[k]}`;
-      b.addEventListener("click", () => { if (hidden.has(k)) hidden.delete(k); else hidden.add(k); onToggle(); });
-      container.appendChild(b);
+  function legend(container, keys, hidden, onToggle, reference) {
+    const signature = keys.join(" ");
+    if (container.dataset.keys !== signature) {
+      container.replaceChildren();
+      container.dataset.keys = signature;
+      for (const k of keys) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.dataset.model = k;
+        b.innerHTML = `${seriesKey(k)}${NAME[k]}`;
+        b.onclick = () => { if (hidden.has(k)) hidden.delete(k); else hidden.add(k); onToggle(); };
+        container.appendChild(b);
+      }
+      const note = document.createElement("span");
+      note.className = "chart-reference";
+      container.appendChild(note);
     }
+    for (const b of container.querySelectorAll("button")) b.setAttribute("aria-pressed", String(!hidden.has(b.dataset.model)));
+    const note = container.lastElementChild;
+    note.hidden = !reference;
+    note.textContent = reference || "";
+  }
+
+  // Use the actual sampled budgets or logged updates for both pointer and keyboard inspection.
+  function inspectChart(svg, { values, X, left, right, top, bottom, tip, read, select }) {
+    const cross = el("line", { class: "cross", y1: top, y2: bottom, opacity: 0 }, svg);
+    const hit = el("rect", { x: left, y: top, width: right - left, height: bottom - top, fill: "transparent" }, svg);
+    svg.setAttribute("tabindex", "0");
+    svg.setAttribute("role", "slider");
+    svg.setAttribute("aria-valuemin", values[0]);
+    svg.setAttribute("aria-valuemax", values.at(-1));
+    svg.setAttribute("aria-description", "Use the arrow keys to inspect values." + (select ? " Press Enter to use this step count in Figure 1." : ""));
+    tip.setAttribute("aria-hidden", "true");
+    let index = 0;
+
+    function display(i, visible = true) {
+      index = clamp(i, 0, values.length - 1);
+      const value = values[index], details = read(value, index);
+      svg.setAttribute("aria-valuenow", value);
+      svg.setAttribute("aria-valuetext", [details.title, ...details.rows.map((row) => `${row.name} ${row.value}`)].join(", "));
+      tip.style.opacity = visible ? "1" : "0";
+      cross.setAttribute("opacity", visible ? 1 : 0);
+      if (!visible) return;
+      tip.innerHTML = `<b>${details.title}</b>` + details.rows.map((row) =>
+        `<div class="r"><span>${row.key ? seriesKey(row.key) : ""}${row.name}</span><span>${row.value}</span></div>`).join("");
+      const position = X(value);
+      cross.setAttribute("x1", position); cross.setAttribute("x2", position);
+      const width = svg.getBoundingClientRect().width;
+      const px = position * width / svg.viewBox.baseVal.width;
+      tip.style.left = `${Math.max(0, Math.min(px + 12, width - tip.offsetWidth))}px`;
+    }
+    function nearest(clientX) {
+      const r = svg.getBoundingClientRect(), pos = (clientX - r.left) * svg.viewBox.baseVal.width / r.width;
+      return values.reduce((best, value, i) => Math.abs(X(value) - pos) < Math.abs(X(values[best]) - pos) ? i : best, 0);
+    }
+    const hide = () => { tip.style.opacity = "0"; cross.setAttribute("opacity", 0); };
+    hit.onpointermove = (e) => display(nearest(e.clientX));
+    hit.onpointerleave = hide;
+    if (select) hit.style.cursor = "pointer";
+    hit.onclick = (e) => { display(nearest(e.clientX)); if (select) select(index); };
+    svg.onfocus = () => display(index);
+    svg.onblur = hide;
+    svg.onkeydown = (e) => {
+      switch (e.key) {
+        case "ArrowLeft": case "ArrowDown": display(index - 1); break;
+        case "ArrowRight": case "ArrowUp": display(index + 1); break;
+        case "Home": display(0); break;
+        case "End": display(values.length - 1); break;
+        case "Escape": hide(); break;
+        case "Enter": case " ": if (!select) return; select(index); break;
+        default: return;
+      }
+      e.preventDefault();
+    };
+    display(0, document.activeElement === svg);
   }
   function logTicks(lo, hi) {
     const out = [];
@@ -623,7 +693,7 @@
   const tickLabel = (v) => (v >= 1 ? String(+v.toFixed(0)) : String(+v.toPrecision(1)));
 
   // charts are drawn in CSS pixels, so text stays 12px at any width
-  const chartWidth = (svg) => Math.max(320, Math.min(980, Math.round(svg.parentElement.getBoundingClientRect().width) || 980));
+  const chartWidth = (svg) => Math.max(260, Math.round(svg.parentElement.getBoundingClientRect().width) || 980);
   function redrawOnResize(svg, draw) {
     let w = chartWidth(svg);
     new ResizeObserver(() => { const nw = chartWidth(svg); if (Math.abs(nw - w) > 8) { w = nw; draw(); } }).observe(svg.parentElement);
@@ -636,18 +706,16 @@
     const W = chartWidth(svg), narrow = W < 640, H = narrow ? 330 : 400, ml = narrow ? 50 : 64, mr = narrow ? 14 : 28, mt = 18, mb = 52;
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.innerHTML = "";
     const keys = [...MODELS, ...(met.models.exact ? ["exact"] : [])];
-    legend($("steps-legend"), keys, stepsHidden, drawStepsChart);
+    legend($("steps-legend"), keys, stepsHidden, drawStepsChart, `Two real samples · ${fmt(met.floor)}`);
     const Ks = DATA.config[solver === "euler" ? "euler_k" : "heun_k"], mult = solver === "euler" ? 1 : 2;
     const xs = Ks.map((k) => k * mult);
     let lo = met.floor * 0.7, hi = 0;
     for (const k of keys) for (const K of Ks) { const v = met.models[k][solver][String(K)]; hi = Math.max(hi, v); lo = Math.min(lo, v * 0.85); }
     hi *= 1.25;
-    const xmax = 128, X = (v) => ml + ((W - ml - mr - 18) * Math.log2(v)) / Math.log2(xmax);
+    const xmax = xs.at(-1), X = (v) => ml + ((W - ml - mr) * Math.log2(v)) / Math.log2(xmax);
     const Y = (v) => mt + ((H - mt - mb) * (Math.log10(hi) - Math.log10(v))) / (Math.log10(hi) - Math.log10(lo));
     const grid = el("g", { class: "grid" }, svg), axis = el("g", { class: "axis" }, svg);
     el("line", { class: "floorline", x1: ml, x2: W - mr, y1: Y(met.floor), y2: Y(met.floor) }, svg);
-    const fl = el("text", { class: "lab", x: W - mr - 6, y: Y(met.floor) + 15, "text-anchor": "end" }, svg);
-    fl.textContent = `real vs. real ${fmt(met.floor)}`;
     for (const v of logTicks(lo, hi)) {
       el("line", { x1: ml, x2: W - mr, y1: Y(v), y2: Y(v) }, grid);
       const t = el("text", { x: ml - 8, y: Y(v) + 4, "text-anchor": "end" }, axis); t.textContent = tickLabel(v);
@@ -655,7 +723,7 @@
     for (let v = 1; v <= xmax; v *= 2) {
       el("line", { x1: X(v), x2: X(v), y1: mt, y2: H - mb }, grid);
       if (!narrow || [1, 4, 16, 64, xmax].includes(v)) {
-        const t = el("text", { x: X(v), y: H - mb + 18, "text-anchor": "middle" }, axis); t.textContent = v;
+        const t = el("text", { x: X(v), y: H - mb + 18, "text-anchor": narrow && v === xmax ? "end" : "middle" }, axis); t.textContent = v;
       }
     }
     el("line", { x1: ml, x2: W - mr, y1: H - mb, y2: H - mb }, axis);
@@ -669,42 +737,19 @@
       el("path", { class: "series", d: "M" + pts.map((q) => q.join(",")).join("L"), stroke: COLOR[k], "stroke-dasharray": seriesDash[k] }, svg);
       for (const [cx, cy] of pts) el("circle", { class: "dot", cx, cy, r: 4, fill: COLOR[k] }, svg);
     }
-    // direct labels at the one-step end, only where they do not collide
-    const placed = [];
-    for (const k of narrow ? [] : ["fm", "rf2", "ot", "rf3", "exact"]) {
-      if (!keys.includes(k) || stepsHidden.has(k)) continue;
-      const y = Y(met.models[k][solver][String(Ks[0])]) - 8;
-      if (placed.some((p) => Math.abs(p - y) < 15)) continue;
-      const t = el("text", { class: "lab", x: X(xs[0]) + 10, y }, svg); t.textContent = NAME[k]; placed.push(y);
-    }
-    // hover layer
-    const cross = el("line", { class: "cross", y1: mt, y2: H - mb, opacity: 0 }, svg);
-    const hit = el("rect", { x: ml, y: mt, width: W - ml - mr, height: H - mt - mb, fill: "transparent" }, svg);
-    const tip = $("steps-tip");
-    const nearestStep = (clientX) => {
-      const r = svg.getBoundingClientRect(), x = ((clientX - r.left) / r.width) * W;
-      let bi = 0, bd = Infinity; xs.forEach((v, i) => { const d = Math.abs(X(v) - x); if (d < bd) { bd = d; bi = i; } });
-      return bi;
-    };
-    const show = (clientX) => {
-      const r = svg.getBoundingClientRect(), bi = nearestStep(clientX);
-      cross.setAttribute("x1", X(xs[bi])); cross.setAttribute("x2", X(xs[bi])); cross.setAttribute("opacity", 1);
-      const rows = keys.filter((k) => !stepsHidden.has(k)).map((k) => ({ k, v: met.models[k][solver][String(Ks[bi])] })).sort((a, b) => a.v - b.v);
-      tip.innerHTML = `<b>${xs[bi]} evaluation${xs[bi] > 1 ? "s" : ""}</b> (${Ks[bi]} ${solver === "euler" ? "Euler" : "Heun"} step${Ks[bi] > 1 ? "s" : ""})` +
-        rows.map(({ k, v }) => `<div class="r"><span>${seriesKey(k)}${NAME[k]}</span><span>${fmt(v)}</span></div>`).join("") +
-        `<div class="r"><span>Real vs. real</span><span>${fmt(met.floor)}</span></div>`;
-      const px = (X(xs[bi]) / W) * r.width, wrap = svg.parentElement.getBoundingClientRect();
-      tip.style.left = `${Math.min(px + 14, wrap.width - tip.offsetWidth - 4)}px`; tip.style.top = `12px`; tip.style.opacity = 1;
-    };
-    hit.addEventListener("pointermove", (e) => show(e.clientX));
-    hit.addEventListener("pointerleave", () => { tip.style.opacity = 0; cross.setAttribute("opacity", 0); });
-    hit.addEventListener("click", (e) => {
-      const K = Ks[nearestStep(e.clientX)];
-      setState({ steps: K });
-      flash(`Figure 1 now uses ${K} Euler step${K > 1 ? "s" : ""}.`);
+    inspectChart(svg, {
+      values: xs, X, left: ml, right: W - mr, top: mt, bottom: H - mb, tip: $("steps-tip"),
+      read: (value, i) => ({
+        title: `${value} evaluation${value === 1 ? "" : "s"} · ${Ks[i]} ${solver === "heun" ? "Heun" : "Euler"} step${Ks[i] === 1 ? "" : "s"}`,
+        rows: keys.filter((k) => !stepsHidden.has(k)).map((k) => ({
+          key: k, name: NAME[k], value: fmt(met.models[k][solver][Ks[i]]),
+        })),
+      }),
+      select: (i) => {
+        setState({ steps: Ks[i] });
+        flash(`Figure 1 now uses ${Ks[i]} Euler step${Ks[i] === 1 ? "" : "s"}.`);
+      },
     });
-    hit.style.cursor = "pointer";
-    svg.after(tip);
     stepsTable(keys, Ks, xs, solver, met);
     geomTable();
   }
@@ -715,23 +760,35 @@
     n.textContent = msg; clearTimeout(flashTimer); flashTimer = setTimeout(() => (n.textContent = ""), 3500);
   }
   function stepsTable(keys, Ks, xs, solver, met) {
-    let h = `<table><thead><tr><th>Evaluations</th>${keys.map((k) => `<th>${seriesKey(k)} ${NAME[k]}</th>`).join("")}</tr></thead><tbody>`;
-    Ks.forEach((K, i) => { h += `<tr><td>${xs[i]}</td>${keys.map((k) => `<td>${fmt(met.models[k][solver][String(K)])}</td>`).join("")}</tr>`; });
-    h += `</tbody></table>`;
-    $("steps-table").innerHTML = h;
+    const container = $("steps-table");
+    container.setAttribute("role", "region");
+    container.setAttribute("aria-label", "Sample errors by evaluation budget");
+    container.tabIndex = 0;
+    let h = `<table class="budget-table"><caption>${DATA.datasets[state.dataset].label} · ${solver === "heun" ? "Heun" : "Euler"} sampler</caption><thead><tr><th scope="col" class="row-label">Evaluations</th>${keys.map((k) => `<th scope="col">${NAME[k]}</th>`).join("")}</tr></thead><tbody>`;
+    Ks.forEach((K, i) => { h += `<tr><th scope="row" class="row-label">${xs[i]}</th>${keys.map((k) => `<td>${fmt(met.models[k][solver][K])}</td>`).join("")}</tr>`; });
+    container.innerHTML = h + "</tbody></table>";
   }
   function geomTable() {
     const ds = state.dataset, met = M(ds), keys = [...MODELS, ...(met.models.exact ? ["exact"] : [])];
     const evals = DATA.config.n_pairs * DATA.config.pair_rk4_steps * 4;
-    const extra = { fm: "none", rf2: `${(evals / 1e6).toFixed(0)}M evaluations`, rf3: `${(2 * evals / 1e6).toFixed(0)}M evaluations`, ot: "an assignment per batch", exact: "closed form" };
-    let h = `<table><caption>${DATA.datasets[ds].label} · Euler sampler</caption><thead><tr><th>Model</th><th>Extra length</th><th>Straightness</th><th>Error, 1 step</th><th>Error, 4 steps</th><th>Error, 128 steps</th><th>Training time (this round)</th><th>Pairing work</th></tr></thead><tbody>`;
+    const extra = { fm: "None", rf2: `${(evals / 1e6).toFixed(0)}M evaluations`, rf3: `${(2 * evals / 1e6).toFixed(0)}M evaluations`, ot: "Assignment per batch", exact: "—" };
+    const container = $("geom-table");
+    container.setAttribute("role", "region");
+    container.setAttribute("aria-label", "Path geometry, sample error and training cost by model");
+    container.tabIndex = 0;
+    let h = `<table class="geometry-table"><caption>${DATA.datasets[ds].label} · Euler sampler</caption><colgroup span="1"></colgroup><colgroup span="2"></colgroup><colgroup span="3"></colgroup><colgroup span="2"></colgroup><thead><tr>
+      <th scope="col" rowspan="2" class="row-label">Model</th>
+      <th scope="colgroup" colspan="2">Path geometry</th><th scope="colgroup" colspan="3">Sample error</th><th scope="colgroup" colspan="2">Training cost</th>
+      </tr><tr><th scope="col">Extra length</th><th scope="col">Straightness</th><th scope="col">1 step</th><th scope="col">4 steps</th><th scope="col">128 steps</th><th scope="col">This round</th><th scope="col" class="pair-cost">Pairing to date</th></tr></thead><tbody>`;
     for (const k of keys) {
       const m = met.models[k];
-      h += `<tr><td>${seriesKey(k)} ${NAME[k]}</td>` +
-        `<td>${(100 * m.excess_length).toFixed(1)}%</td><td>${m.straightness.toFixed(4)}</td><td>${fmt(m.euler["1"])}</td><td>${fmt(m.euler["4"])}</td><td>${fmt(m.euler["128"])}</td>` +
-        `<td>${m.train_seconds ? `${m.train_seconds.toFixed(0)} s` : "none"}</td><td>${extra[k]}</td></tr>`;
+      const excess = 100 * m.excess_length;
+      const length = excess > 0 && excess < 0.1 ? excess.toPrecision(1) : excess.toFixed(1);
+      h += `<tr><th scope="row" class="row-label">${NAME[k]}</th>` +
+        `<td>${length}%</td><td>${m.straightness.toFixed(4)}</td><td>${fmt(m.euler[1])}</td><td>${fmt(m.euler[4])}</td><td>${fmt(m.euler[128])}</td>` +
+        `<td>${m.train_seconds == null ? "—" : `${m.train_seconds.toFixed(0)} s`}</td><td class="pair-cost">${extra[k]}</td></tr>`;
     }
-    $("geom-table").innerHTML = h + `</tbody></table>`;
+    container.innerHTML = h + "</tbody></table>";
   }
   function setupSteps() {
     makeSwatches($("steps-data"));
@@ -749,7 +806,7 @@
     const svg = $("loss-chart"), ds = state.dataset, logs = DATA.logs[ds], met = M(ds);
     const W = chartWidth(svg), narrow = W < 640, H = narrow ? 300 : 360, ml = narrow ? 50 : 64, mr = narrow ? 14 : 28, mt = 18, mb = 52;
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.innerHTML = "";
-    legend($("loss-legend"), MODELS, lossHidden, drawLossChart);
+    legend($("loss-legend"), MODELS, lossHidden, drawLossChart, met.irreducible_loss && `Estimated minimum · ${met.irreducible_loss.toFixed(2)}`);
     let lo = Infinity, hi = 0, smax = 0;
     for (const k of MODELS) { for (const v of logs[k].loss) { lo = Math.min(lo, v); hi = Math.max(hi, v); } smax = Math.max(smax, logs[k].step[logs[k].step.length - 1]); }
     if (met.irreducible_loss) hi = Math.max(hi, met.irreducible_loss);
@@ -773,8 +830,6 @@
     if (met.irreducible_loss) {
       const y = Y(met.irreducible_loss);
       el("line", { x1: ml, x2: W - mr, y1: y, y2: y, stroke: INK.ink, "stroke-width": 1.3, "stroke-dasharray": "6 5" }, svg);
-      const t = el("text", { class: "lab", x: ml + 10, y: y + 17 }, svg);
-      t.textContent = `estimated minimum for random pairs ≈ ${met.irreducible_loss.toFixed(2)}`;
     }
     for (const k of MODELS) {
       if (lossHidden.has(k)) continue;
@@ -783,29 +838,19 @@
       const last = L.loss.length - 1;
       el("circle", { class: "dot", cx: X(L.step[last]), cy: Y(L.loss[last]), r: 4, fill: COLOR[k] }, svg);
     }
-    // labels at the right ends where they do not collide
-    const ends = MODELS.filter((k) => !lossHidden.has(k)).map((k) => ({ k, y: Y(logs[k].loss[logs[k].loss.length - 1]), x: X(logs[k].step[logs[k].step.length - 1]) })).sort((a, b) => a.y - b.y);
-    let lastY = -Infinity;
-    for (const e of narrow ? [] : ends) {
-      if (e.y - lastY < 15) continue;
-      const t = el("text", { class: "lab", x: e.x - 8, y: e.y - 9, "text-anchor": "end" }, svg); t.textContent = NAME[e.k]; lastY = e.y;
-    }
-    const cross = el("line", { class: "cross", y1: mt, y2: H - mb, opacity: 0 }, svg);
-    const hit = el("rect", { x: ml, y: mt, width: W - ml - mr, height: H - mt - mb, fill: "transparent" }, svg);
-    const tip = $("loss-tip");
-    hit.addEventListener("pointermove", (e) => {
-      const r = svg.getBoundingClientRect(), s = clamp((((e.clientX - r.left) / r.width) * W - ml) / (W - ml - mr), 0, 1) * smax;
-      cross.setAttribute("x1", X(s)); cross.setAttribute("x2", X(s)); cross.setAttribute("opacity", 1);
-      const rows = MODELS.filter((k) => !lossHidden.has(k)).map((k) => {
-        const L = logs[k]; let bi = 0, bd = Infinity; L.step.forEach((v, i) => { const d = Math.abs(v - s); if (d < bd) { bd = d; bi = i; } });
-        return { k, v: s <= L.step[L.step.length - 1] + 50 ? L.loss[bi] : null };
-      });
-      tip.innerHTML = `<b>Step ${Math.round(s / 50) * 50}</b>` + rows.map(({ k, v }) => `<div class="r"><span>${seriesKey(k)}${NAME[k]}</span><span>${v == null ? "ended" : v < 0.01 ? v.toExponential(1) : v.toFixed(3)}</span></div>`).join("");
-      const px = (X(s) / W) * r.width, wrap = svg.parentElement.getBoundingClientRect();
-      tip.style.left = `${Math.min(px + 14, wrap.width - tip.offsetWidth - 4)}px`; tip.style.top = `12px`; tip.style.opacity = 1;
+    const updates = [...new Set(MODELS.flatMap((k) => logs[k].step))].sort((a, b) => a - b);
+    inspectChart(svg, {
+      values: updates, X, left: ml, right: W - mr, top: mt, bottom: H - mb, tip: $("loss-tip"),
+      read: (step) => ({
+        title: `Training update ${step.toLocaleString("en-US")}`,
+        rows: MODELS.filter((k) => !lossHidden.has(k)).map((k) => {
+          const log = logs[k], j = log.step.indexOf(step);
+          const loss = log.loss[j];
+          const value = j < 0 ? (step > log.step.at(-1) ? "ended" : "—") : Number(loss.toPrecision(3)).toString();
+          return { key: k, name: NAME[k], value };
+        }),
+      }),
     });
-    hit.addEventListener("pointerleave", () => { tip.style.opacity = 0; cross.setAttribute("opacity", 0); });
-    svg.after(tip);
   }
   function setupLoss() {
     makeSwatches($("loss-data"));
@@ -941,7 +986,8 @@
       for (const c of $("draw-steps").children) c.setAttribute("aria-pressed", String(c === b));
       redrawResults();
     });
-    new ResizeObserver(() => { drawInput(); redrawResults(); }).observe(cv);
+    const observer = new ResizeObserver(() => { drawInput(); redrawResults(); });
+    for (const canvas of [cv, $("draw-fm"), $("draw-rf")]) observer.observe(canvas);
     drawInput(); redrawResults();
   }
 

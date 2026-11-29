@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Straightening the flow</title>
+<title>One-Step Sampling in Flow Matching</title>
 <meta name="description" content="Compare how two ways of pairing noise with data affect one-step sampling in a flow-matching model.">
 <style>/*@FONTS*/</style>
 <style>/*@KATEX_CSS*/</style>
@@ -35,42 +35,54 @@
 <main id="sampling">
 
 <header class="masthead">
-  <h1>Straightening the flow</h1>
+  <h1>One-Step Sampling in Flow Matching</h1>
   <p class="byline">Anna Krolik</p>
-  <p class="dek">Why does one Euler step send a whole cloud of noise into the gap between eight clusters? Start with one step, then try 16. Both panels use the same starting noise. The model on the right has had a second round of training with different pairs.</p>
+  <div class="intro-grid">
+    <p class="dek">A flow-matching model generates samples by integrating a learned velocity field from Gaussian noise at $t=1$ to data at $t=0$. With one Euler step, a noise point $\varepsilon$ lands at $\varepsilon-v_\theta(\varepsilon,1)$. How close is this one-step distribution to the data, and how does that depend on the way noise and data are paired during training?</p>
+    <dl class="pair-definitions">
+      <dt>Independent pairs</dt>
+      <dd>Draw noise and data independently. Under the optimal field, one Euler step from pure noise lands at the data mean.</dd>
+      <dt>Reflow pairs</dt>
+      <dd>Pair each noise point with the first model’s many-step output, then retrain the network on these pairs.</dd>
+    </dl>
+  </div>
 </header>
 
-<figure class="wide" id="fig-hero">
+<figure class="wide" id="fig-hero" aria-labelledby="hero-heading">
   <div class="hero-grid">
+    <div class="figure-heading" id="hero-heading"><span>Figure 1</span><h2>Sampling from the same noise</h2></div>
+    <div class="hero-budget control">
+      <div class="step-label"><span class="label" id="lab-hero-steps">Euler steps</span><output id="hero-step-count" aria-label="Selected step count">1</output></div>
+      <svg class="ruler" id="hero-steps" role="slider" tabindex="0" aria-labelledby="lab-hero-steps" aria-describedby="hero-step-hint"></svg>
+      <p class="control-hint" id="hero-step-hint">Start with one step, then try 16.</p>
+    </div>
     <div class="panels">
       <div class="panel">
-        <div class="panel-head"><span class="name"><span class="key" style="background:var(--fm)"></span>Flow matching</span><span class="status" id="hero-status-fm"></span></div>
+        <div class="panel-head"><span class="name"><span class="key" style="background:var(--fm)"></span>Independent pairs</span><span class="status" id="hero-status-fm"></span></div>
         <canvas id="hero-fm" role="img" aria-label="Samples from the flow-matching model moving from noise to data"></canvas>
         <div class="readout" id="hero-read-fm"></div>
       </div>
       <div class="panel">
-        <div class="panel-head"><span class="name"><span class="key" style="background:var(--rf)"></span>After one round of reflow</span><span class="status" id="hero-status-rf2"></span></div>
+        <div class="panel-head"><span class="name"><span class="key" style="background:var(--rf)"></span>After reflow</span><span class="status" id="hero-status-rf2"></span></div>
         <canvas id="hero-rf2" role="img" aria-label="Samples from the reflowed model moving from noise to data"></canvas>
         <div class="readout" id="hero-read-rf2"></div>
       </div>
     </div>
     <div class="hero-side">
-      <div class="control"><span class="label" id="lab-hero-steps">Euler steps from noise to data</span><svg class="ruler" id="hero-steps" role="slider" tabindex="0" aria-labelledby="lab-hero-steps"></svg></div>
-      <div class="control"><span class="label" id="lab-hero-data">Data</span><div class="swatches" id="hero-data" role="group" aria-labelledby="lab-hero-data"></div></div>
-      <div class="control"><label class="label" for="hero-time">Scrub from noise (<i>t</i> = 1) to data (<i>t</i> = 0)</label><div class="scrub"><input type="range" id="hero-time" min="0" max="1000" value="1000"><output id="hero-time-out" for="hero-time"></output></div></div>
-      <div class="control"><button class="btn" id="hero-replay" type="button">Replay</button></div>
+      <div class="control"><span class="label" id="lab-hero-data">Dataset</span><div class="swatches" id="hero-data" role="group" aria-labelledby="lab-hero-data"></div></div>
+      <div class="control hero-time-control"><label class="label" for="hero-time">Time from noise to data</label><div class="scrub"><input type="range" id="hero-time" min="0" max="1000" value="1000"><output id="hero-time-out" for="hero-time"></output></div>
+        <button class="btn" id="hero-replay" type="button">Replay</button>
+      </div>
       <p class="side-note" id="hero-floor"></p>
     </div>
   </div>
-  <figcaption><b>Figure 1.</b> Gray dots are data. Colored dots are samples from each model. Both panels follow the same 900 starting points. The error below each panel measures how far the final distribution is from the data, using a separate evaluation with 5,000 points per distribution. Lower is better.</figcaption>
+  <figcaption>Gray dots show the target data. Both models have the same architecture and start from the same 900 noise points. Colored dots show where each model sends them. The errors compare 5,000 generated samples with 5,000 held-out points. Lower is better. The dataset selector also updates Figures <a href="#fig-pairs">2</a>, <a href="#fig-loss">4</a> and <a href="#fig-steps">5</a>.</figcaption>
 </figure>
 
 <div class="prose">
 
-<p>With one Euler step, the model on the left sends almost every point near the center of the ring, where the data density is low. The model on the right starts from the same weights and trains again, this time pairing each noise sample with the point the original model generates from it. This second training run is called <strong>reflow</strong>.</p>
-
 <div class="lede-claim">
-<p>On these five datasets, reflow makes the sampling paths straighter and reduces one-step error. On eight Gaussians, the error falls from {{eight.models.fm.euler.1:f3}} to {{eight.models.rf2.euler.1:f3}}. The original model first matches that score at {{derived.eight.fm_steps_to_match:int}} Euler steps among the step counts tested.</p>
+<p>On eight Gaussians, the independent-pair model sends its one-step samples into the gap between clusters. Reflow reaches all eight clusters, reducing the error from {{eight.models.fm.euler.1:f3}} to {{eight.models.rf2.euler.1:f3}}. Of the step counts tested, {{derived.eight.fm_steps_to_match:int}} is the first at which the original model matches that score.</p>
 </div>
 
 <h2 id="training-pairs">How the training pairs determine the velocity</h2>
@@ -79,17 +91,18 @@
 
 <div class="eq">$$z_t = (1 - t)\,x + t\,\varepsilon .$$<span class="eqno">(1)</span></div>
 
-<p>The target velocity is the displacement along that line, $\varepsilon-x$. The network sees the current point and time. It learns by minimizing squared error.</p>
+<p>The target velocity is the displacement along that line, $\varepsilon-x$. The network sees only the current point and time. It learns by minimizing squared error.</p>
 
 <div class="eq">$$\mathcal L(\theta) = \mathbb E_{x,\,\varepsilon,\,t}\,\big\lVert v_\theta(z_t, t) - (\varepsilon - x) \big\rVert^2 .$$<span class="eqno">(2)</span></div>
 
 <p>To generate a sample, start from noise at $t=1$ and run time backwards to $t=0$. An Euler step of size $h$ updates the point to $z-h\,v_\theta(z,t)$. Taking more steps lets the model update its direction and speed along the way.</p>
 
-<p>Figure 2 shows 400 training pairs under each rule. Press <i>Play</i> and watch the black dots. Two lines can cross on the page while their dots reach the crossing at different times. The network sees conflicting instructions only when position and time are similar and the target velocities differ.</p>
+<p>Reflow uses the same loss. For each noise sample $\varepsilon$, the original model supplies an endpoint $\hat x$ after many integration steps. The next training run uses the straight line from $\hat x$ to $\varepsilon$. <a href="#fig-pairs">Figure 2</a> compares these lines with independent training pairs.</p>
 
 </div>
 
-<figure class="wide" id="fig-pairs">
+<figure class="wide" id="fig-pairs" aria-labelledby="pairs-heading">
+  <div class="figure-heading" id="pairs-heading"><span>Figure 2</span><h3>Training pairs at the same time</h3></div>
   <div class="panels">
     <div class="panel">
       <div class="panel-head"><span class="name"><span class="key" style="background:var(--fm)"></span>Random pairs (flow matching)</span></div>
@@ -102,12 +115,14 @@
       <div class="readout" id="pairs-read-rf"></div>
     </div>
   </div>
-  <div class="controls">
-    <div class="control"><span class="label" id="lab-pairs-data">Data</span><div class="swatches" id="pairs-data" role="group" aria-labelledby="lab-pairs-data"></div></div>
-    <div class="control"><button class="btn" id="pairs-play" type="button">Play</button></div>
+  <div class="controls pair-controls">
+    <div class="control"><span class="label" id="lab-pairs-data">Dataset</span><div class="swatches" id="pairs-data" role="group" aria-labelledby="lab-pairs-data"></div></div>
+    <div class="pair-playback">
+      <label class="label" for="pairs-time">Time along each line</label>
+      <div class="playback-row"><button class="btn" id="pairs-play" type="button">Play</button><input type="range" id="pairs-time" min="0" max="1000" value="600"><output id="pairs-time-out" for="pairs-time"></output></div>
+    </div>
   </div>
-  <div class="scrub" style="max-width:34rem;margin-top:1rem"><label for="pairs-time">Time <i>t</i></label><input type="range" id="pairs-time" min="0" max="1000" value="600"><output id="pairs-time-out" for="pairs-time"></output></div>
-  <figcaption><b>Figure 2.</b> Each line connects a noise sample (light gray) to its paired endpoint (dark gray). The black dots mark the selected time. We count a pair of lines as a conflict if their dots ever come within 0.05 units at the same time and their velocity vectors differ by more than 0.5 units. The percentages use roughly 400,000 sampled comparisons. They depend on these thresholds.</figcaption>
+  <figcaption>Each panel shows 400 lines connecting noise (light gray) to paired endpoints (dark gray). Press <i>Play</i> to follow the black dots. Two lines may cross at different times without giving conflicting instructions. We count a pair of lines as a conflict if their dots ever come within 0.05 units at the same time and their velocity vectors differ by more than 0.5 units. The percentages use roughly 400,000 sampled comparisons. They depend on these thresholds.</figcaption>
 </figure>
 
 <div class="prose">
@@ -126,27 +141,28 @@
 
 <p>At $t=1$, independent noise tells us nothing about the data point it was paired with. The optimal field therefore sends every starting point to the data mean in one Euler step. For eight Gaussians that mean is at the center of the ring. The trained model approximates this result. Its one-step samples finish {{eight.fm_one_step_to_mean:f3}} units from the held-out mean on average.</p>
 
-<span class="note">For cluster $k$ with center $\mu_k$ and standard deviation $s$, the observed point has mean $(1-t)\mu_k$ and variance $(1-t)^2s^2+t^2$ in each coordinate. This gives the cluster probabilities in Figure 3.</span>
+<aside class="note" aria-label="Gaussian mixture calculation">For cluster $k$ with center $\mu_k$ and standard deviation $s$, the observed point has mean $(1-t)\mu_k$ and variance $(1-t)^2s^2+t^2$ in each coordinate. This gives the cluster probabilities in Figure 3.</aside>
 
-<p>Drag the white point in Figure 3 or move it with the arrow keys. At time 1 the cross stays at the origin wherever you put the point. Select <i>Follow the exact path</i> to see how the predicted destination changes as more of the cluster structure becomes visible.</p>
+<p>Drag the white point in <a href="#fig-probe">Figure 3</a> or move it with the arrow keys. At time 1 the cross stays at the origin wherever you put the point. Select <i>Follow the exact path</i> to see how the predicted destination changes as more of the cluster structure becomes visible.</p>
 
 </div>
 
-<figure class="wide" id="fig-probe">
+<figure class="wide" id="fig-probe" aria-labelledby="probe-heading">
+  <div class="figure-heading" id="probe-heading"><span>Figure 3</span><h3>One Euler step through the exact field</h3></div>
   <div class="probe">
     <div class="panel">
       <canvas id="probe" role="img" aria-label="Gaussian mixture velocity field. Drag the point or use the arrow keys to compare one Euler step with the integrated path."></canvas>
     </div>
     <div class="probe-side">
       <div class="row">
-        <div class="scrub" style="grid-template-columns:auto 1fr auto"><label for="probe-time">Time <i>t</i></label><input type="range" id="probe-time" min="20" max="1000" value="1000"><output id="probe-time-out" for="probe-time"></output></div>
-        <div style="display:flex;gap:0.6rem;margin-top:0.7rem;flex-wrap:wrap"><button class="btn" id="probe-play" type="button">Follow the exact path</button><button class="btn" id="probe-reset" type="button">Back to <i>t</i> = 1</button></div>
+        <div class="scrub"><label for="probe-time">Time <i>t</i></label><input type="range" id="probe-time" min="20" max="1000" value="1000"><output id="probe-time-out" for="probe-time"></output></div>
+        <div class="probe-actions"><button class="btn" id="probe-play" type="button">Follow the exact path</button><button class="btn" id="probe-reset" type="button">Back to <i>t</i> = 1</button></div>
       </div>
       <div class="row">
         <div>Effective number of plausible clusters</div>
         <div class="big" id="probe-eff"></div>
         <div class="weights" id="probe-weights" aria-hidden="true"></div>
-        <div style="font-size:0.78rem;color:var(--ink-3);margin-top:0.25rem">The bars give cluster probabilities for this point and time. Eight equal bars count as eight plausible clusters. One dominant bar gives a count close to one.</div>
+        <div class="probe-explanation">The bars give cluster probabilities for this point and time. Eight equal bars count as eight plausible clusters. One dominant bar gives a count close to one.</div>
       </div>
       <div class="row" id="probe-text"></div>
       <ul class="legend-list">
@@ -156,50 +172,47 @@
       </ul>
     </div>
   </div>
-  <figcaption><b>Figure 3.</b> This probe always uses eight Gaussians, for which the optimal velocity has a closed form. The gray shading shows where samples concentrate at the selected time. The colored curve follows the field in many small numerical steps. The cross shows what one step predicts from the same point.</figcaption>
+  <figcaption>This probe always uses eight Gaussians, for which the optimal velocity has a closed form. The gray shading shows where samples concentrate at the selected time. The colored curve follows the field in many small numerical steps. The cross shows what one step predicts from the same point.</figcaption>
 </figure>
 
 <div class="prose">
 
 <p>On eight Gaussians, paths through the exact field are {{eight.models.exact.excess_length:pct0}} longer on average than the direct distance between their endpoints. The trained model gives {{eight.models.fm.excess_length:pct0}} extra length. Along a typical path, the likely destination shifts from the center toward one cluster. A sampler taking many steps follows that turn. One Euler step only sees the initial velocity. After one round of reflow, extra path length drops to {{eight.models.rf2.excess_length:pct1}}.</p>
 
+<p>Could the independent-pair model do better with more training? On eight Gaussians, the exact field lets us estimate how much prediction error even an ideal network would have. The dashed line in <a href="#fig-loss">Figure 4</a> marks that estimate.</p>
+
 </div>
 
-<figure class="wide" id="fig-loss">
+<figure class="wide" id="fig-loss" aria-labelledby="loss-heading">
+  <div class="figure-heading" id="loss-heading"><span>Figure 4</span><h3>Velocity prediction during training</h3></div>
   <div class="legend" id="loss-legend"></div>
   <div class="chart-wrap"><svg class="chart" id="loss-chart" role="img" aria-label="Training loss curves"></svg><div class="tip" id="loss-tip"></div></div>
-  <div class="controls" style="margin-top:0.6rem">
-    <div class="control"><span class="label" id="lab-loss-data">Data</span><div class="swatches" id="loss-data" role="group" aria-labelledby="lab-loss-data"></div></div>
+  <div class="controls chart-controls">
+    <div class="control"><span class="label" id="lab-loss-data">Dataset</span><div class="swatches" id="loss-data" role="group" aria-labelledby="lab-loss-data"></div></div>
   </div>
-  <figcaption><b>Figure 4.</b> Each curve tracks the smoothed training loss for one run. On eight Gaussians, the final value for random pairs is {{eight.models.fm.final_loss:f3}}. The dashed line estimates the minimum expected loss for independent pairs. Evaluating the exact field on 400,000 draws gives {{eight.irreducible_loss:f3}} with a Monte Carlo standard error of {{eight.irreducible_loss_se:f3}}. On those same draws, the fitted velocity differs from the optimum by {{eight.fm_excess_loss:f4}} in mean squared error. Reflow ends at {{eight.models.rf2.final_loss:f4}} on its own training targets. Figure 5 measures the quality of the samples.</figcaption>
+  <figcaption>The curves show smoothed training losses. The eight-Gaussian model ends at {{eight.models.fm.final_loss:f3}} on independent pairs. The estimated minimum is {{eight.irreducible_loss:f3}} (Monte Carlo standard error {{eight.irreducible_loss_se:f3}} over 400,000 draws). Comparing the fitted and exact velocities on those same draws gives a mean squared difference of {{eight.fm_excess_loss:f4}}. Reflow ends at {{eight.models.rf2.final_loss:f4}} on its own targets.</figcaption>
 </figure>
 
 <div class="prose">
 
 <h2 id="evaluations">How much does reflow save at sampling time?</h2>
 
-<p>One round of reflow has two steps.</p>
+<p>Reflow gives the network more consistent training targets. To see whether that improves generation, we need to measure the samples it produces. Both direction and speed matter here. A single Euler step is exact for a path with constant velocity. Even a geometrically straight path can have one-step error if the sample speeds up or slows down.</p>
 
-<ol>
-  <li>Start from {{config.n_pairs:int}} noise samples and run the trained model with {{config.pair_rk4_steps:int}} fourth-order Runge–Kutta steps. Keep each noise sample $\varepsilon$ and its generated endpoint $\hat x$.</li>
-  <li>Starting from the same weights, train on the straight lines joining these fixed pairs $(\hat x,\varepsilon)$, using equation (2).</li>
-</ol>
-
-<p>Figure 2 shows that these straight lines give the network more consistent targets on the datasets tested. The effect on sampling depends on both direction and speed. A single Euler step is exact for a path with constant velocity. Even a geometrically straight path can have one-step error if the sample speeds up or slows down.</p>
-
-<p>Figure 5 compares sampling methods at the same number of velocity evaluations. Each call to the network produces one velocity estimate. Euler uses one call per step. Heun uses two, so compare the curves at the same horizontal coordinate when you change solvers.</p>
+<p><a href="#fig-steps">Figure 5</a> compares sampling methods at the same number of velocity evaluations. Each call to the network produces one velocity estimate. Euler uses one call per step. Heun uses two, so compare the curves at the same horizontal coordinate when you change solvers.</p>
 
 </div>
 
-<figure class="wide" id="fig-steps">
+<figure class="wide" id="fig-steps" aria-labelledby="steps-heading">
+  <div class="figure-heading" id="steps-heading"><span>Figure 5</span><h3>Sample error at a fixed evaluation budget</h3></div>
   <div class="legend" id="steps-legend"></div>
   <div class="chart-wrap"><svg class="chart" id="steps-chart" role="img" aria-label="Sample error against number of network evaluations"></svg><div class="tip" id="steps-tip"></div></div>
-  <div class="controls" style="margin-top:0.6rem">
-    <div class="control"><span class="label" id="lab-steps-data">Data</span><div class="swatches" id="steps-data" role="group" aria-labelledby="lab-steps-data"></div></div>
+  <div class="controls chart-controls">
+    <div class="control"><span class="label" id="lab-steps-data">Dataset</span><div class="swatches" id="steps-data" role="group" aria-labelledby="lab-steps-data"></div></div>
     <div class="control"><span class="label" id="lab-solver">Solver</span><div class="seg" id="steps-solver" role="group" aria-labelledby="lab-solver"><button type="button" data-v="euler" aria-pressed="true">Euler</button><button type="button" data-v="heun" aria-pressed="false">Heun</button></div></div>
   </div>
   <details class="table-view"><summary>Show these numbers as a table</summary><div class="table-scroll" id="steps-table"></div></details>
-  <figcaption><b>Figure 5.</b> Each point compares generated samples with held-out data at one evaluation budget. Both axes use log scales. The horizontal reference gives the distance between two independent sets of 5,000 real samples. Hover over a budget or open the table for the values. Clicking a point sets Figure 1 to the corresponding number of steps. Figure 1 always uses Euler.</figcaption>
+  <figcaption>Each point compares generated samples with held-out data at one evaluation budget. Both axes use log scales. The horizontal reference gives the distance between two independent sets of 5,000 real samples. Hover or use the arrow keys to inspect a budget. Click or press Enter to use its step count in <a href="#fig-hero">Figure 1</a>, which always uses Euler. The table lists every value.</figcaption>
 </figure>
 
 <div class="prose">
@@ -208,16 +221,17 @@
 
 </div>
 
-<figure class="wide" id="fig-table">
+<figure class="wide" id="fig-table" aria-labelledby="table-heading">
+  <div class="figure-heading" id="table-heading"><span>Table 1</span><h3>Path geometry and training cost</h3></div>
   <div class="table-scroll" id="geom-table"></div>
-  <figcaption><b>Table 1.</b> For each path, divide its length by the distance between its endpoints and subtract one. <i>Extra length</i> averages this quantity over paths. <i>Straightness</i> measures the mean squared difference between the instantaneous velocity and the path’s net displacement over the unit time interval. Zero means constant velocity. Geometry uses 2,000 paths and 128 Euler steps. Timings cover each training run on two CPU threads, including minibatch assignments where applicable. Generating reflow pairs takes additional time.</figcaption>
+  <figcaption>For each path, divide its length by the distance between its endpoints and subtract one. <i>Extra length</i> averages this quantity over paths. <i>Straightness</i> measures the mean squared difference between the instantaneous velocity and the path’s net displacement over the unit time interval. Zero means constant velocity. Geometry uses 2,000 paths and 128 Euler steps. Timings cover each training run on two CPU threads, including minibatch assignments where applicable. Generating reflow pairs takes additional time.</figcaption>
 </figure>
 
 <div class="prose">
 
 <h2 id="limits">Training cost and limitations</h2>
 
-<p>Each reflow round needs {{config.n_pairs:int}} generated endpoints. At {{derived.pair_evals_each:int}} velocity evaluations per starting point, that is {{derived.pair_evals_total_m:f0}} million individual point evaluations before retraining. The implementation batches these computations.</p>
+<p>To build one round of reflow pairs, the teacher integrates {{config.n_pairs:int}} starting points with {{config.pair_rk4_steps:int}} fourth-order Runge–Kutta steps each. That costs {{derived.pair_evals_each:int}} velocity evaluations per point, or {{derived.pair_evals_total_m:f0}} million in total, before retraining. The implementation processes the points in batches.</p>
 
 <p>The teacher supplies the endpoints, so reflow can inherit gaps in its coverage. At 128 Euler steps on eight Gaussians, the original model and the reflowed model score {{eight.models.fm.euler.128:f3}} and {{eight.models.rf2.euler.128:f3}}. A second round changes the one-step error from {{eight.models.rf2.euler.1:f3}} to {{eight.models.rf3.euler.1:f3}}. These results cover five two-dimensional distributions and one training run per configuration.</p>
 
@@ -231,30 +245,47 @@
 
 </div>
 
-<figure class="wide" id="fig-draw">
+<figure class="wide" id="fig-draw" aria-labelledby="draw-heading">
+  <div class="figure-heading" id="draw-heading"><span>Figure 6</span><h3>Fit both models to a drawing</h3></div>
   <div class="draw-wrap">
-    <div class="panel">
-      <div class="panel-head"><span class="name"><span class="key dot" style="background:var(--ink-2)"></span>Your data</span><span><button class="btn btn-small" id="draw-smile" type="button">Smiley</button> <button class="btn btn-small" id="draw-clear" type="button">Clear</button></span></div>
-      <canvas id="draw-in" role="img" aria-label="Drawing area for your own data"></canvas>
-      <div class="readout" id="draw-read-in"></div>
+    <div class="draw-editor">
+      <div class="panel">
+        <div class="panel-head"><span class="name"><span class="key dot" style="background:var(--ink-2)"></span>Your data</span></div>
+        <canvas id="draw-in" role="img" aria-label="Drawing area for your own data"></canvas>
+        <div class="readout" id="draw-read-in"></div>
+      </div>
+      <div class="draw-actions">
+        <div class="draw-buttons">
+          <button class="btn btn-primary" id="draw-train" type="button">Train</button>
+          <button class="btn btn-small" id="draw-smile" type="button">Smiley</button>
+          <button class="btn btn-small" id="draw-clear" type="button">Clear</button>
+        </div>
+        <div class="draw-progress">
+          <span id="draw-status" role="status">Ready to train on your data.</span>
+          <div class="progress"><span id="draw-bar"></span></div>
+        </div>
+      </div>
     </div>
-    <div class="panel">
-      <div class="panel-head"><span class="name"><span class="key" style="background:var(--fm)"></span>Flow matching</span></div>
-      <canvas id="draw-fm" role="img" aria-label="Samples from flow matching trained on your data"></canvas>
-      <div class="readout" id="draw-read-fm">Not trained yet.</div>
-    </div>
-    <div class="panel">
-      <div class="panel-head"><span class="name"><span class="key" style="background:var(--rf)"></span>After one round of reflow</span></div>
-      <canvas id="draw-rf" role="img" aria-label="Samples from the reflowed model trained on your data"></canvas>
-      <div class="readout" id="draw-read-rf">Not trained yet.</div>
+    <div class="draw-results">
+      <div class="draw-models">
+        <div class="panel">
+          <div class="panel-head"><span class="name"><span class="key" style="background:var(--fm)"></span>Flow matching</span></div>
+          <canvas id="draw-fm" role="img" aria-label="Samples from flow matching trained on your data"></canvas>
+          <div class="readout" id="draw-read-fm">Not trained yet.</div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><span class="name"><span class="key" style="background:var(--rf)"></span>After one round of reflow</span></div>
+          <canvas id="draw-rf" role="img" aria-label="Samples from the reflowed model trained on your data"></canvas>
+          <div class="readout" id="draw-read-rf">Not trained yet.</div>
+        </div>
+      </div>
+      <div class="control draw-step-control">
+        <span class="label" id="lab-draw-steps">Euler steps</span>
+        <div class="seg" id="draw-steps" role="group" aria-labelledby="lab-draw-steps"><button type="button" data-v="1" aria-pressed="true">1</button><button type="button" data-v="2" aria-pressed="false">2</button><button type="button" data-v="4" aria-pressed="false">4</button><button type="button" data-v="8" aria-pressed="false">8</button><button type="button" data-v="32" aria-pressed="false">32</button></div>
+      </div>
     </div>
   </div>
-  <div class="controls">
-    <div class="control"><button class="btn btn-primary" id="draw-train" type="button">Train</button></div>
-    <div class="control" style="min-width:16rem;flex:1"><span class="label" id="draw-status" role="status">Ready to train on your data.</span><div class="progress"><span id="draw-bar"></span></div></div>
-    <div class="control"><span class="label" id="lab-draw-steps">Euler steps</span><div class="seg" id="draw-steps" role="group" aria-labelledby="lab-draw-steps"><button type="button" data-v="1" aria-pressed="true">1</button><button type="button" data-v="2" aria-pressed="false">2</button><button type="button" data-v="4" aria-pressed="false">4</button><button type="button" data-v="8" aria-pressed="false">8</button><button type="button" data-v="32" aria-pressed="false">32</button></div></div>
-  </div>
-  <figcaption><b>Figure 6.</b> Both models train in your browser. The target distribution is your drawing with Gaussian jitter (standard deviation 0.06). The smaller network trains for 3,200 updates on independent pairs, then 1,800 on 2,048 reflow pairs. Each error compares 700 generated points with 700 draws from the target. Thin strokes and small clusters can be hard to reproduce at this training budget.</figcaption>
+  <figcaption>The gray dots in each output panel show the original drawing. Training runs in your browser on points sampled from the drawing with Gaussian jitter (standard deviation 0.06). The smaller network trains for 3,200 updates on independent pairs, then 1,800 on 2,048 reflow pairs. Each error compares 700 generated points with 700 draws from the target. Thin strokes and small clusters can be hard to reproduce at this training budget.</figcaption>
 </figure>
 
 <div class="prose">
@@ -263,7 +294,7 @@
 
 <p>For the five preset datasets, the first model trains on a pool of 200,000 points. Every model is evaluated against the same 5,000 held-out points for that dataset, starting from the same 5,000 noise samples. The eight Gaussian clusters have standard deviation 0.15 and centers on a circle of radius 2.</p>
 
-<p>The preset models take two spatial coordinates and 16 time features ($\sin(k\pi t)$ and $\cos(k\pi t)$ for $k=1,\ldots,8$). Each has three hidden layers of 96 SiLU units. The browser loads weights rounded to 16-bit precision. The sample errors use those same weights. Figure 4 shows losses recorded during training, before rounding.</p>
+<p>The preset models take two spatial coordinates and 16 time features ($\sin(k\pi t)$ and $\cos(k\pi t)$ for $k=1,\ldots,8$). Each has three hidden layers of 96 SiLU units. The browser loads weights rounded to 16-bit precision. The sample errors use those same weights. <a href="#fig-loss">Figure 4</a> shows losses recorded during training, before rounding.</p>
 
 <p>Flow matching and minibatch optimal transport train for {{config.fm.steps:int}} updates. Reflow starts from the previous weights and trains for {{config.reflow.steps:int}} additional updates per round. All three use Adam, batches of 512, gradient clipping and a cosine learning-rate schedule after warmup.</p>
 
