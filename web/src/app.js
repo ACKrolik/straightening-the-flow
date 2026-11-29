@@ -593,11 +593,18 @@
   }
   const tickLabel = (v) => (v >= 1 ? String(+v.toFixed(0)) : String(+v.toPrecision(1)));
 
+  // charts are drawn in CSS pixels, so text stays 12px at any width
+  const chartWidth = (svg) => Math.max(320, Math.min(980, Math.round(svg.parentElement.getBoundingClientRect().width) || 980));
+  function redrawOnResize(svg, draw) {
+    let w = chartWidth(svg);
+    new ResizeObserver(() => { const nw = chartWidth(svg); if (Math.abs(nw - w) > 8) { w = nw; draw(); } }).observe(svg.parentElement);
+  }
+
   // ---------- Figure 5: error vs evaluations
   const stepsHidden = new Set();
   function drawStepsChart() {
     const svg = $("steps-chart"), ds = state.dataset, solver = state.solver, met = M(ds);
-    const W = 980, H = 400, ml = 64, mr = 28, mt = 18, mb = 52;
+    const W = chartWidth(svg), narrow = W < 640, H = narrow ? 330 : 400, ml = narrow ? 50 : 64, mr = narrow ? 14 : 28, mt = 18, mb = 52;
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.innerHTML = "";
     const keys = [...MODELS, ...(met.models.exact ? ["exact"] : [])];
     legend($("steps-legend"), keys, stepsHidden, drawStepsChart);
@@ -625,6 +632,7 @@
     el("line", { x1: ml, x2: W - mr, y1: H - mb, y2: H - mb }, axis);
     const xt = el("text", { class: "title", x: (ml + W - mr) / 2, y: H - 10, "text-anchor": "middle" }, svg);
     xt.textContent = solver === "euler" ? "network evaluations (= Euler steps)" : "network evaluations (2 per Heun step)";
+    if (narrow) for (const tx of axis.querySelectorAll("text")) if (+tx.textContent === 2 || +tx.textContent === 8 || +tx.textContent === 32) tx.remove();
     const yt = el("text", { class: "title", x: 14, y: (mt + H - mb) / 2, transform: `rotate(-90 14 ${(mt + H - mb) / 2})`, "text-anchor": "middle" }, svg);
     yt.textContent = "sample error (sliced Wasserstein)";
     const series = {};
@@ -647,7 +655,7 @@
     }
     // direct labels at the one-step end, only where they do not collide
     const placed = [];
-    for (const k of ["fm", "rf2", "ot", "rf3", "exact"]) {
+    for (const k of narrow ? [] : ["fm", "rf2", "ot", "rf3", "exact"]) {
       if (!keys.includes(k) || stepsHidden.has(k)) continue;
       const y = Y(met.models[k][solver][String(Ks[0])]) - 8;
       if (placed.some((p) => Math.abs(p - y) < 15)) continue;
@@ -711,14 +719,14 @@
       for (const c of $("steps-solver").children) c.setAttribute("aria-pressed", String(c.dataset.v === state.solver));
     });
     onState((p) => { if ("dataset" in p || "solver" in p) drawStepsChart(); });
-    drawStepsChart();
+    drawStepsChart(); redrawOnResize($("steps-chart"), drawStepsChart);
   }
 
   // ---------- Figure 4: training loss
   const lossHidden = new Set();
   function drawLossChart() {
     const svg = $("loss-chart"), ds = state.dataset, logs = DATA.logs[ds], met = M(ds);
-    const W = 980, H = 360, ml = 64, mr = 28, mt = 18, mb = 52;
+    const W = chartWidth(svg), narrow = W < 640, H = narrow ? 300 : 360, ml = narrow ? 50 : 64, mr = narrow ? 14 : 28, mt = 18, mb = 52;
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.innerHTML = "";
     legend($("loss-legend"), MODELS, lossHidden, drawLossChart);
     let lo = Infinity, hi = 0, smax = 0;
@@ -744,7 +752,7 @@
       const y = Y(met.irreducible_loss);
       el("line", { x1: ml, x2: W - mr, y1: y, y2: y, stroke: INK.ink, "stroke-width": 1.3, "stroke-dasharray": "6 5" }, svg);
       const t = el("text", { class: "lab", x: ml + 10, y: y + 17 }, svg);
-      t.textContent = `lowest loss any network can reach with random pairs: ${met.irreducible_loss.toFixed(2)}`;
+      t.textContent = narrow ? `lowest possible: ${met.irreducible_loss.toFixed(2)}` : `lowest loss any network can reach with random pairs: ${met.irreducible_loss.toFixed(2)}`;
     }
     for (const k of MODELS) {
       if (lossHidden.has(k)) continue;
@@ -756,7 +764,7 @@
     // labels at the right ends where they do not collide
     const ends = MODELS.filter((k) => !lossHidden.has(k)).map((k) => ({ k, y: Y(logs[k].loss[logs[k].loss.length - 1]), x: X(logs[k].step[logs[k].step.length - 1]) })).sort((a, b) => a.y - b.y);
     let lastY = -Infinity;
-    for (const e of ends) {
+    for (const e of narrow ? [] : ends) {
       if (e.y - lastY < 15) continue;
       const t = el("text", { class: "lab", x: e.x - 8, y: e.y - 9, "text-anchor": "end" }, svg); t.textContent = NAME[e.k]; lastY = e.y;
     }
@@ -780,7 +788,7 @@
   function setupLoss() {
     makeSwatches($("loss-data"));
     onState((p) => { if ("dataset" in p) drawLossChart(); });
-    drawLossChart();
+    drawLossChart(); redrawOnResize($("loss-chart"), drawLossChart);
   }
 
 

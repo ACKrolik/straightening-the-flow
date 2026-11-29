@@ -136,7 +136,8 @@ figcaption b { color: var(--ink); }
 
 .panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; }
 .panels.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-@media (max-width: 720px) { .panels, .panels.three { grid-template-columns: 1fr; } }
+@media (max-width: 720px) { .panels.three { grid-template-columns: 1fr; } .panels { gap: 0.6rem; } .panels .panel-head { font-size: 0.8rem; min-height: 2.7em; align-items: flex-end; } }
+@media (max-width: 340px) { .panels { grid-template-columns: 1fr; } }
 
 .panel { position: relative; }
 .panel canvas, .plate {
@@ -269,7 +270,7 @@ input[type="range"] { width: 100%; accent-color: var(--ink); }
 /* tables */
 table { border-collapse: collapse; font-size: 0.84rem; width: 100%; }
 caption { text-align: left; font-size: 0.84rem; color: var(--ink-2); padding-bottom: 0.6rem; }
-th, td { text-align: right; padding: 0.42rem 0.7rem; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 0.42rem 0.7rem; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; white-space: nowrap; }
 th:first-child, td:first-child, th:last-child, td:last-child { text-align: left; }
 thead th { font-weight: 700; color: var(--ink-2); border-bottom: 1px solid var(--hair); vertical-align: bottom; }
 tbody tr:last-child td { border-bottom: 0; }
