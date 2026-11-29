@@ -513,12 +513,14 @@
     drawGrid(g);
     const t = probe.t, s2 = gmm.s2, sig = Math.sqrt((1 - t) ** 2 * s2 + t * t);
     // the data blurred to time t: each component is N((1-t) mu_k, sig^2 I)
+    ctx.globalAlpha = 0.2;
     for (const mu of gmm.mu) {
       const cx = g.sx((1 - t) * mu[0]), cy = g.sy((1 - t) * mu[1]), rr = 2 * sig * g.px;
       const grd = ctx.createRadialGradient(cx, cy, 0, cx, cy, rr);
-      grd.addColorStop(0, "rgba(120,130,148,0.20)"); grd.addColorStop(1, "rgba(120,130,148,0)");
+      grd.addColorStop(0, INK.ink3); grd.addColorStop(1, "transparent");
       ctx.fillStyle = grd; ctx.beginPath(); ctx.arc(cx, cy, rr, 0, 6.2832); ctx.fill();
     }
+    ctx.globalAlpha = 1;
     const [zx, zy] = probe.z, post = gmm.posterior(zx, zy, t), tt = post.t;
     // training lines through z, one per component, weighted by posterior
     for (let k = 0; k < gmm.K; k++) {
@@ -598,13 +600,16 @@
   }
 
   // ================================================================= charts (Figures 4 and 5)
+  const seriesDash = { fm: "none", rf2: "10 4", rf3: "0.3 4", ot: "7 4 0.3 4", exact: "3 4" };
+  function seriesKey(k) {
+    return `<svg class="series-key" width="30" height="10" viewBox="0 0 30 10" aria-hidden="true" focusable="false"><path d="M1 5h28" fill="none" stroke="${COLOR[k]}" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="${seriesDash[k]}"/></svg>`;
+  }
   function legend(container, keys, hidden, onToggle) {
     container.innerHTML = "";
     for (const k of keys) {
       const b = document.createElement("button"); b.type = "button";
       b.setAttribute("aria-pressed", String(!hidden.has(k)));
-      const key = k === "exact" ? `<span class="key dash"></span>` : `<span class="key" style="background:${COLOR[k]}"></span>`;
-      b.innerHTML = `${key}${NAME[k]}`;
+      b.innerHTML = `${seriesKey(k)}${NAME[k]}`;
       b.addEventListener("click", () => { if (hidden.has(k)) hidden.delete(k); else hidden.add(k); onToggle(); });
       container.appendChild(b);
     }
@@ -661,8 +666,7 @@
     for (const k of keys) {
       if (stepsHidden.has(k)) continue;
       const pts = Ks.map((K, i) => [X(xs[i]), Y(met.models[k][solver][String(K)])]);
-      const p = el("path", { class: "series", d: "M" + pts.map((q) => q.join(",")).join("L"), stroke: COLOR[k] }, svg);
-      if (k === "exact") p.setAttribute("stroke-dasharray", "6 5");
+      el("path", { class: "series", d: "M" + pts.map((q) => q.join(",")).join("L"), stroke: COLOR[k], "stroke-dasharray": seriesDash[k] }, svg);
       for (const [cx, cy] of pts) el("circle", { class: "dot", cx, cy, r: 4, fill: COLOR[k] }, svg);
     }
     // direct labels at the one-step end, only where they do not collide
@@ -687,7 +691,7 @@
       cross.setAttribute("x1", X(xs[bi])); cross.setAttribute("x2", X(xs[bi])); cross.setAttribute("opacity", 1);
       const rows = keys.filter((k) => !stepsHidden.has(k)).map((k) => ({ k, v: met.models[k][solver][String(Ks[bi])] })).sort((a, b) => a.v - b.v);
       tip.innerHTML = `<b>${xs[bi]} evaluation${xs[bi] > 1 ? "s" : ""}</b> (${Ks[bi]} ${solver === "euler" ? "Euler" : "Heun"} step${Ks[bi] > 1 ? "s" : ""})` +
-        rows.map(({ k, v }) => `<div class="r"><span><span class="key${k === "exact" ? " dash" : ""}" style="${k === "exact" ? "" : `background:${COLOR[k]}`}"></span>${NAME[k]}</span><span>${fmt(v)}</span></div>`).join("") +
+        rows.map(({ k, v }) => `<div class="r"><span>${seriesKey(k)}${NAME[k]}</span><span>${fmt(v)}</span></div>`).join("") +
         `<div class="r"><span>Real vs. real</span><span>${fmt(met.floor)}</span></div>`;
       const px = (X(xs[bi]) / W) * r.width, wrap = svg.parentElement.getBoundingClientRect();
       tip.style.left = `${Math.min(px + 14, wrap.width - tip.offsetWidth - 4)}px`; tip.style.top = `12px`; tip.style.opacity = 1;
@@ -711,7 +715,7 @@
     n.textContent = msg; clearTimeout(flashTimer); flashTimer = setTimeout(() => (n.textContent = ""), 3500);
   }
   function stepsTable(keys, Ks, xs, solver, met) {
-    let h = `<table><thead><tr><th>Evaluations</th>${keys.map((k) => `<th>${NAME[k]}</th>`).join("")}</tr></thead><tbody>`;
+    let h = `<table><thead><tr><th>Evaluations</th>${keys.map((k) => `<th>${seriesKey(k)} ${NAME[k]}</th>`).join("")}</tr></thead><tbody>`;
     Ks.forEach((K, i) => { h += `<tr><td>${xs[i]}</td>${keys.map((k) => `<td>${fmt(met.models[k][solver][String(K)])}</td>`).join("")}</tr>`; });
     h += `</tbody></table>`;
     $("steps-table").innerHTML = h;
@@ -723,7 +727,7 @@
     let h = `<table><caption>${DATA.datasets[ds].label} · Euler sampler</caption><thead><tr><th>Model</th><th>Extra length</th><th>Straightness</th><th>Error, 1 step</th><th>Error, 4 steps</th><th>Error, 128 steps</th><th>Training time (this round)</th><th>Pairing work</th></tr></thead><tbody>`;
     for (const k of keys) {
       const m = met.models[k];
-      h += `<tr><td><span class="key${k === "exact" ? " dash" : ""}" style="${k === "exact" ? "" : `background:${COLOR[k]}`};margin-right:0.5rem"></span>${NAME[k]}</td>` +
+      h += `<tr><td>${seriesKey(k)} ${NAME[k]}</td>` +
         `<td>${(100 * m.excess_length).toFixed(1)}%</td><td>${m.straightness.toFixed(4)}</td><td>${fmt(m.euler["1"])}</td><td>${fmt(m.euler["4"])}</td><td>${fmt(m.euler["128"])}</td>` +
         `<td>${m.train_seconds ? `${m.train_seconds.toFixed(0)} s` : "none"}</td><td>${extra[k]}</td></tr>`;
     }
@@ -775,7 +779,7 @@
     for (const k of MODELS) {
       if (lossHidden.has(k)) continue;
       const L = logs[k], d = L.step.map((s, i) => `${i ? "L" : "M"}${X(s).toFixed(1)},${Y(L.loss[i]).toFixed(1)}`).join("");
-      el("path", { class: "series", d, stroke: COLOR[k] }, svg);
+      el("path", { class: "series", d, stroke: COLOR[k], "stroke-dasharray": seriesDash[k] }, svg);
       const last = L.loss.length - 1;
       el("circle", { class: "dot", cx: X(L.step[last]), cy: Y(L.loss[last]), r: 4, fill: COLOR[k] }, svg);
     }
@@ -796,7 +800,7 @@
         const L = logs[k]; let bi = 0, bd = Infinity; L.step.forEach((v, i) => { const d = Math.abs(v - s); if (d < bd) { bd = d; bi = i; } });
         return { k, v: s <= L.step[L.step.length - 1] + 50 ? L.loss[bi] : null };
       });
-      tip.innerHTML = `<b>Step ${Math.round(s / 50) * 50}</b>` + rows.map(({ k, v }) => `<div class="r"><span><span class="key" style="background:${COLOR[k]}"></span>${NAME[k]}</span><span>${v == null ? "ended" : v < 0.01 ? v.toExponential(1) : v.toFixed(3)}</span></div>`).join("");
+      tip.innerHTML = `<b>Step ${Math.round(s / 50) * 50}</b>` + rows.map(({ k, v }) => `<div class="r"><span>${seriesKey(k)}${NAME[k]}</span><span>${v == null ? "ended" : v < 0.01 ? v.toExponential(1) : v.toFixed(3)}</span></div>`).join("");
       const px = (X(s) / W) * r.width, wrap = svg.parentElement.getBoundingClientRect();
       tip.style.left = `${Math.min(px + 14, wrap.width - tip.offsetWidth - 4)}px`; tip.style.top = `12px`; tip.style.opacity = 1;
     });
@@ -941,6 +945,45 @@
     drawInput(); redrawResults();
   }
 
+  function setupContents() {
+    const contents = $("contents");
+    const desktop = matchMedia("(min-width: 1180px)");
+    const links = [...contents.querySelectorAll("nav a[href^='#']")];
+    const targets = links.map((link) => $(link.hash.slice(1)));
+    let current = links.findIndex((link) => link.hasAttribute("aria-current"));
+    let frame = 0;
+
+    function update() {
+      frame = 0;
+      const readingLine = Math.min(120, innerHeight * 0.2);
+      let index = 0;
+      for (let i = 1; i < targets.length; i++) {
+        if (targets[i].getBoundingClientRect().top > readingLine) break;
+        index = i;
+      }
+      if (scrollY + innerHeight >= document.documentElement.scrollHeight - 2) index = links.length - 1;
+      if (index === current) return;
+      if (current >= 0) links[current].removeAttribute("aria-current");
+      links[index].setAttribute("aria-current", "location");
+      current = index;
+    }
+    function scheduleUpdate() {
+      if (!frame) frame = requestAnimationFrame(update);
+    }
+    function setLayout() {
+      contents.open = desktop.matches;
+      scheduleUpdate();
+    }
+    contents.querySelector("nav").addEventListener("click", (e) => {
+      if (!desktop.matches && e.target.closest("a")) contents.open = false;
+    });
+    desktop.addEventListener("change", setLayout);
+    window.addEventListener("scroll", scheduleUpdate, { passive: true });
+    window.addEventListener("resize", scheduleUpdate);
+    new ResizeObserver(scheduleUpdate).observe(document.body);
+    setLayout();
+  }
+
   // ---------------------------------------------------------------- boot
   setupHero();
   setupPairs();
@@ -948,4 +991,5 @@
   setupLoss();
   setupSteps();
   setupDraw();
+  setupContents();
 })();

@@ -2,11 +2,11 @@
 
 Why do the samples from a flow-matching model bunch up in the middle of eight well-separated clusters when you take one Euler step? With independent training pairs, the noise at the start of sampling gives no information about its paired data point. The best one-step prediction is the mean of the data. Reflow pairs each starting point with the endpoint the first model generates from it. On these five datasets, that change makes the paths straighter and reduces one-step error.
 
-Download [the standalone HTML](docs/index.html) and open it in a browser. Start with eight Gaussians and switch from one Euler step to 16. The gray points show the target distribution, and both models start from the same noise. The page works offline.
+Download [the standalone HTML](docs/index.html) and open it in a browser. Start with eight Gaussians and switch from one Euler step to 16. The faint background points show the target distribution, and both models start from the same noise. The page works offline.
 
 ![Flow matching concentrates near the center while reflow reaches the eight clusters.](assets/one-step.gif)
 
-*One Euler step on eight Gaussians. Gray dots are target data.*
+*One Euler step on eight Gaussians. The faint dots mark the target data.*
 
 ## Results
 
@@ -22,7 +22,7 @@ Each entry in the error columns is a sliced Wasserstein distance between 5,000 g
 
 On eight Gaussians, the exact velocity field and the learned field both give paths about 80% longer than the direct distance between their endpoints. Under the exact field, one Euler step maps every noise sample to the origin. The trained model lands an average of 0.055 units from the held-out mean. The additional training cost of reflow is 60,000 generated endpoints and 5,000 weight updates per round.
 
-![At six steps the red paths bend toward the clusters, while the blue paths are nearly straight.](assets/six-steps.png)
+![After six Euler steps, the flow-matching paths bend toward the clusters. The reflow paths are nearly straight.](assets/six-steps.png)
 
 *Six Euler steps from the same starting points.*
 

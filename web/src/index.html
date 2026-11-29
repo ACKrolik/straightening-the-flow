@@ -10,12 +10,34 @@
 <style>/*@CSS*/</style>
 </head>
 <body>
-<main class="page">
+<div class="page">
+<header class="course-line">
+  <span>MIT <b>6.7960</b> <span class="course-divider">/</span> Deep Learning</span>
+  <span>Fall 2026</span>
+</header>
+
+<div class="reading-layout">
+<aside class="reading-rail">
+  <details class="contents" id="contents" open>
+    <summary>Contents</summary>
+    <nav aria-label="On this page">
+      <a href="#sampling" aria-current="location">Sampling</a>
+      <a href="#training-pairs">Training pairs</a>
+      <a href="#exact-field">The exact field</a>
+      <a href="#evaluations">Sampling cost</a>
+      <a href="#limits">Training cost and limits</a>
+      <a href="#playground">Draw your own data</a>
+      <a href="#methods">Methods</a>
+      <a href="#references">References</a>
+    </nav>
+  </details>
+</aside>
+<main id="sampling">
 
 <header class="masthead">
   <h1>Straightening the flow</h1>
+  <p class="byline">Anna Krolik</p>
   <p class="dek">Why does one Euler step send a whole cloud of noise into the gap between eight clusters? Start with one step, then try 16. Both panels use the same starting noise. The model on the right has had a second round of training with different pairs.</p>
-  <p class="byline">Anna Krolik · MIT 6.7960 Deep Learning · Fall 2026</p>
 </header>
 
 <figure class="wide" id="fig-hero">
@@ -51,7 +73,7 @@
 <p>On these five datasets, reflow makes the sampling paths straighter and reduces one-step error. On eight Gaussians, the error falls from {{eight.models.fm.euler.1:f3}} to {{eight.models.rf2.euler.1:f3}}. The original model first matches that score at {{derived.eight.fm_steps_to_match:int}} Euler steps among the step counts tested.</p>
 </div>
 
-<h2>How the training pairs determine the velocity</h2>
+<h2 id="training-pairs">How the training pairs determine the velocity</h2>
 
 <p>Draw a data point $x$ and an independent noise sample $\varepsilon \sim \mathcal N(0,I)$. Pick a time $t$ uniformly between 0 and 1. At time $t$, the training point is a fraction $t$ of the way from data to noise.</p>
 
@@ -92,7 +114,7 @@
 
 <p>On eight Gaussians, {{eight.pairs.independent.crossing_fraction:pct0}} of independent line pairs cross somewhere in the plane. Only {{eight.pairs.independent.conflicts:pct1}} meet the conflict criterion. With reflow, that fraction drops to {{eight.pairs.reflow.conflicts:pct4}}.</p>
 
-<h2>Why one Euler step lands in the middle</h2>
+<h2 id="exact-field">Why one Euler step lands in the middle</h2>
 
 <p>Given only $(z,t)$, several endpoints can explain what the model sees. Under squared error, the best prediction is their average velocity. For $t>0$, equation (1) gives</p>
 
@@ -154,7 +176,7 @@
 
 <div class="prose">
 
-<h2>How much does reflow save at sampling time?</h2>
+<h2 id="evaluations">How much does reflow save at sampling time?</h2>
 
 <p>One round of reflow has two steps.</p>
 
@@ -193,7 +215,7 @@
 
 <div class="prose">
 
-<h2>Training cost and limitations</h2>
+<h2 id="limits">Training cost and limitations</h2>
 
 <p>Each reflow round needs {{config.n_pairs:int}} generated endpoints. At {{derived.pair_evals_each:int}} velocity evaluations per starting point, that is {{derived.pair_evals_total_m:f0}} million individual point evaluations before retraining. The implementation batches these computations.</p>
 
@@ -203,7 +225,7 @@
 
 <p>Minibatch optimal transport pairs noise with data to minimize total squared distance within each batch. On eight Gaussians this produces a one-step error of {{eight.models.ot.euler.1:f3}}, compared with {{eight.models.rf2.euler.1:f3}} for reflow. It uses one training run, but solving the assignment for every batch made that run about {{derived.eight.ot_slowdown:int}} times as long as training with independent pairs on the same CPU.</p>
 
-<h2>Try it on your own data</h2>
+<h2 id="playground">Try it on your own data</h2>
 
 <p>Press <i>Train</i> to use the smiley, or press <i>Clear</i> and draw your own data. Two separated clusters make the one-step comparison easy to see. After training, switch between 1 and 32 steps and look at which parts of your drawing each model recovers.</p>
 
@@ -237,7 +259,7 @@
 
 <div class="prose">
 
-<h2>Methods</h2>
+<h2 id="methods">Methods</h2>
 
 <p>For the five preset datasets, the first model trains on a pool of 200,000 points. Every model is evaluated against the same 5,000 held-out points for that dataset, starting from the same 5,000 noise samples. The eight Gaussian clusters have standard deviation 0.15 and centers on a circle of radius 2.</p>
 
@@ -247,7 +269,7 @@
 
 <p>To compute sliced Wasserstein distance, project the generated and held-out points onto a line. Sort each set of projections and take the mean absolute difference between corresponding entries. Average over 256 directions for the preset datasets and 64 for the drawing. The result has the same units as the coordinates. Two samples drawn from the same distribution usually have a positive distance because each contains finitely many points.</p>
 
-<h2>References</h2>
+<h2 id="references">References</h2>
 
 <ol class="refs">
 
@@ -263,6 +285,8 @@
 
 <noscript><p>The figures on this page are computed live and need JavaScript.</p></noscript>
 </main>
+</div>
+</div>
 
 <script type="application/json" id="flow-data">/*@DATA*/</script>
 <script type="text/plain" id="engine-src">/*@ENGINE_TEXT*/</script>
