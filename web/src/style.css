@@ -146,8 +146,8 @@ figcaption b { color: var(--ink); }
   aspect-ratio: 1 / 1;
   background: var(--plate);
   border-radius: 6px;
-  touch-action: none;
 }
+#probe, #draw-in { touch-action: none; }
 .panel-head {
   display: flex;
   align-items: baseline;
@@ -250,7 +250,6 @@ input[type="range"] { width: 100%; accent-color: var(--ink); }
 .chart .title { font-size: 12.5px; fill: var(--ink-2); font-style: italic; }
 .chart .series { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .chart .series.dim { opacity: 0.18; }
-.chart .floor { fill: var(--plate); }
 .chart .floorline { stroke: var(--ink-3); stroke-width: 1; }
 .chart .dot { stroke: var(--surface); stroke-width: 2; }
 .chart .cross { stroke: var(--ink-3); stroke-width: 1; }
@@ -284,6 +283,7 @@ details.table-view summary { cursor: pointer; color: var(--ink-2); }
 .btn-primary:hover { background: #2b3448; }
 .btn:disabled { opacity: 0.5; cursor: default; }
 #draw-in { cursor: crosshair; }
+#draw-in[aria-disabled="true"] { cursor: wait; }
 .draw-wrap { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.25rem; }
 @media (max-width: 900px) { .draw-wrap { grid-template-columns: 1fr; } }
 .progress { height: 3px; background: var(--grid); border-radius: 2px; overflow: hidden; margin-top: 0.5rem; }

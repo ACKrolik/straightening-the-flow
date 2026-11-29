@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Straightening the flow</title>
-<meta name="description" content="An interactive look at why flow-matching models need many sampling steps, and how reflow straightens their paths until one step is enough.">
+<meta name="description" content="Compare how two ways of pairing noise with data affect one-step sampling in a flow-matching model.">
 <style>/*@FONTS*/</style>
 <style>/*@KATEX_CSS*/</style>
 <style>/*@CSS*/</style>
@@ -14,8 +14,8 @@
 
 <header class="masthead">
   <h1>Straightening the flow</h1>
-  <p class="dek">Flow-matching models need many sampling steps because the paths they follow from noise to data are curved. Here is where the curvature comes from, and how retraining a model on its own outputs, called reflow, straightens the paths until one step is enough.</p>
-  <p class="byline">Anna Krolik, for 6.7960 Deep Learning at MIT, fall 2026</p>
+  <p class="dek">Why does one Euler step send a whole cloud of noise into the gap between eight clusters? Start with one step, then try 16. Both panels use the same starting noise. The model on the right has had a second round of training with different pairs.</p>
+  <p class="byline">Anna Krolik · MIT 6.7960 Deep Learning · Fall 2026</p>
 </header>
 
 <figure class="wide" id="fig-hero">
@@ -40,34 +40,30 @@
       <p class="side-note" id="hero-floor"></p>
     </div>
   </div>
-  <figcaption><b>Figure 1.</b> Both panels start from the same 900 draws of Gaussian noise and follow their model's velocity field from noise to data with the chosen number of Euler steps. Faint gray dots are real data; colored lines are each sample's path. The two networks have identical architecture. The one on the right was retrained, once, on input–output pairs produced by the one on the left. Errors are sliced Wasserstein distances to held-out data, measured on 5,000 samples (see Methods).</figcaption>
+  <figcaption><b>Figure 1.</b> Gray dots are data. Colored dots are samples from each model. Both panels follow the same 900 starting points. The error below each panel measures how far the final distribution is from the data, using a separate evaluation with 5,000 points per distribution. Lower is better.</figcaption>
 </figure>
 
 <div class="prose">
 
-<p>Diffusion and flow-matching models generate data by integrating a learned velocity field from noise to data, and every integration step costs a full forward pass of the network. So the number of steps is the main cost of sampling, and the obvious question is why a model can't just take one big step. Figure 1 answers it on a toy problem. With one step, flow matching sends every sample to the same place, the middle of the data, where the eight Gaussians dataset has no data at all. After one round of reflow, the same network architecture lands within a whisker of the data in one step. On this dataset its one-step error is {{eight.models.rf2.euler.1:f3}} against {{eight.models.fm.euler.1:f3}} for flow matching, and flow matching needs {{derived.eight.fm_steps_to_match:int}} steps to do as well.</p>
+<p>With one Euler step, the model on the left sends almost every point near the center of the ring, where the data density is low. The model on the right starts from the same weights and trains again, this time pairing each noise sample with the point the original model generates from it. This second training run is called <strong>reflow</strong>.</p>
 
 <div class="lede-claim">
-<p><strong>The claim.</strong> Flow matching learns curved paths because of how it pairs noise with data during training, not because the network is too small. Random pairs give training lines that cross. Where they cross, the best any network can do is predict the average of their directions, and following an average direction bends the path. Reflow re-pairs every noise sample with the point the model actually sends it to. Those lines almost never cross, so the retrained model's paths come out nearly straight, and a straight path can be followed in one step.</p>
+<p>On these five datasets, reflow makes the sampling paths straighter and reduces one-step error. On eight Gaussians, the error falls from {{eight.models.fm.euler.1:f3}} to {{eight.models.rf2.euler.1:f3}}. The original model first matches that score at {{derived.eight.fm_steps_to_match:int}} Euler steps among the step counts tested.</p>
 </div>
 
-<p>The rest of this page tests that claim one piece at a time: what the training data looks like under each pairing, why averaging bends paths (with the exact answer for a case we can solve in closed form), what the bend does to few-step sampling, and what straightening costs.</p>
+<h2>How the training pairs determine the velocity</h2>
 
-<h2>What flow matching is trained on</h2>
-
-<span class="note">This is the "rectified flow" form of flow matching (Liu et al., 2022), the same objective Stable Diffusion 3 uses (Esser et al., 2024). Other interpolants change the details, not the argument.</span>
-
-<p>Draw a data point $x$ and a noise sample $\varepsilon \sim \mathcal N(0, I)$ independently, pick a time $t$ uniformly in $[0, 1]$, and put a point on the straight line between them:</p>
+<p>Draw a data point $x$ and an independent noise sample $\varepsilon \sim \mathcal N(0,I)$. Pick a time $t$ uniformly between 0 and 1. At time $t$, the training point is a fraction $t$ of the way from data to noise.</p>
 
 <div class="eq">$$z_t = (1 - t)\,x + t\,\varepsilon .$$<span class="eqno">(1)</span></div>
 
-<p>The network $v_\theta(z, t)$ is trained to predict that line's direction, by plain regression:</p>
+<p>The target velocity is the displacement along that line, $\varepsilon-x$. The network sees the current point and time. It learns by minimizing squared error.</p>
 
 <div class="eq">$$\mathcal L(\theta) = \mathbb E_{x,\,\varepsilon,\,t}\,\big\lVert v_\theta(z_t, t) - (\varepsilon - x) \big\rVert^2 .$$<span class="eqno">(2)</span></div>
 
-<p>Sampling runs the lines backwards. Start at pure noise at $t = 1$ and repeatedly step against the predicted direction, $z \leftarrow z - h\,v_\theta(z, t)$, until $t = 0$. With $K$ equal steps, $h = 1/K$.</p>
+<p>To generate a sample, start from noise at $t=1$ and run time backwards to $t=0$. An Euler step of size $h$ updates the point to $z-h\,v_\theta(z,t)$. Taking more steps lets the model update its direction and speed along the way.</p>
 
-<p>Each training example is a straight line from a data point to a noise sample, and the training set is all of those lines at once. Figure 2 shows 400 of them for each way of pairing: independent random pairs on the left, and the pairs reflow trains on, on the right. Press play to move every point along its line at the same time, which is how the network sees them: one snapshot per value of $t$.</p>
+<p>Figure 2 shows 400 training pairs under each rule. Press <i>Play</i> and watch the black dots. Two lines can cross on the page while their dots reach the crossing at different times. The network sees conflicting instructions only when position and time are similar and the target velocities differ.</p>
 
 </div>
 
@@ -89,35 +85,35 @@
     <div class="control"><button class="btn" id="pairs-play" type="button">Play</button></div>
   </div>
   <div class="scrub" style="max-width:34rem;margin-top:1rem"><label for="pairs-time">Time <i>t</i></label><input type="range" id="pairs-time" min="0" max="1000" value="600"><output id="pairs-time-out" for="pairs-time"></output></div>
-  <figcaption><b>Figure 2.</b> Training lines under the two pairings. Each line joins a noise sample (light gray end) to the data point it is paired with (darker gray end). The black dots are the training inputs $z_t$ at the time set by the scrubber: every point sits at the same <i>t</i> along its own line. A <i>conflict</i> is a pair of lines that pass within 0.05 of each other at the same moment while pointing in clearly different directions (their velocities differ by more than 0.5). That is when the network gets two different targets for almost the same input. Rates are measured over 400,000 random pairs of lines, drawn from 20,000 training pairs.</figcaption>
+  <figcaption><b>Figure 2.</b> Each line connects a noise sample (light gray) to its paired endpoint (dark gray). The black dots mark the selected time. We count a pair of lines as a conflict if their dots ever come within 0.05 units at the same time and their velocity vectors differ by more than 0.5 units. The percentages use roughly 400,000 sampled comparisons. They depend on these thresholds.</figcaption>
 </figure>
 
 <div class="prose">
 
-<p>With random pairs, lines cross everywhere. On eight Gaussians, {{eight.pairs.independent.crossing_fraction:pct0}} of pairs of lines cross somewhere in the plane, and {{eight.pairs.independent.conflicts:pct1}} conflict: they arrive at the same place at the same moment heading in different directions. Reflow pairs conflict {{eight.pairs.reflow.conflicts:pct4}} of the time, about one pair in {{derived.eight.reflow_one_in:int}}. The next section shows why that difference matters.</p>
+<p>On eight Gaussians, {{eight.pairs.independent.crossing_fraction:pct0}} of independent line pairs cross somewhere in the plane. Only {{eight.pairs.independent.conflicts:pct1}} meet the conflict criterion. With reflow, that fraction drops to {{eight.pairs.reflow.conflicts:pct4}}.</p>
 
-<h2>Why the paths bend</h2>
+<h2>Why one Euler step lands in the middle</h2>
 
-<p>Many training lines pass through any given point $z$ at any given time $t$, each with its own direction. The network sees the same input with different targets, and squared loss is minimized by their average:</p>
+<p>Given only $(z,t)$, several endpoints can explain what the model sees. Under squared error, the best prediction is their average velocity. For $t>0$, equation (1) gives</p>
 
 <div class="eq">$$v^\star(z, t) = \mathbb E\big[\varepsilon - x \,\big|\, z_t = z\big] = \frac{z - \mathbb E[x \mid z_t = z]}{t} .$$<span class="eqno">(3)</span></div>
 
-<p>The second form uses $\varepsilon = (z - (1 - t)\,x)/t$ on every line through $z$. It says the best possible direction points from $z$ toward the average of the data points that could have produced it. Now take a single Euler step of size $t$ from $(z, t)$:</p>
+<p>Here $\mathbb E[x\mid z_t=z]$ is the average data point consistent with the observation. Taking one reverse Euler step all the way to time zero gives</p>
 
 <div class="eq">$$z - t\,v^\star(z, t) = \mathbb E[x \mid z_t = z] .$$<span class="eqno">(4)</span></div>
 
-<p><strong>One step lands exactly on the average of the possible destinations.</strong> At $t = 1$ the noise carries no information about $x$, so that average is the mean of the whole dataset, and every sample lands on the same point. That is the collapse in Figure 1. Later in sampling the set of plausible destinations shrinks, so the direction keeps changing as a sample moves. A path whose direction keeps changing is a curved path.</p>
+<p>At $t=1$, independent noise tells us nothing about the data point it was paired with. The optimal field therefore sends every starting point to the data mean in one Euler step. For eight Gaussians that mean is at the center of the ring. The trained model approximates this result. Its one-step samples finish {{eight.fm_one_step_to_mean:f3}} units from the held-out mean on average.</p>
 
-<span class="note">For a Gaussian mixture, $\mathbb E[x \mid z_t = z]$ has a closed form, because $z_t$ given component $k$ is Gaussian with mean $(1-t)\mu_k$ and variance $(1-t)^2 s^2 + t^2$. Figure 3 uses that formula, and stflow/exact.py implements it.</span>
+<span class="note">For cluster $k$ with center $\mu_k$ and standard deviation $s$, the observed point has mean $(1-t)\mu_k$ and variance $(1-t)^2s^2+t^2$ in each coordinate. This gives the cluster probabilities in Figure 3.</span>
 
-<p>For eight Gaussians, $v^\star$ can be computed exactly, which separates what is inevitable from what is a training artifact. Figure 3 lets you probe it. Drag the point, and move time with the slider.</p>
+<p>Drag the white point in Figure 3 or move it with the arrow keys. At time 1 the cross stays at the origin wherever you put the point. Select <i>Follow the exact path</i> to see how the predicted destination changes as more of the cluster structure becomes visible.</p>
 
 </div>
 
 <figure class="wide" id="fig-probe">
   <div class="probe">
     <div class="panel">
-      <canvas id="probe" role="img" aria-label="The exact optimal velocity at a draggable point, with the lines that pass through it"></canvas>
+      <canvas id="probe" role="img" aria-label="Gaussian mixture velocity field. Drag the point or use the arrow keys to compare one Euler step with the integrated path."></canvas>
     </div>
     <div class="probe-side">
       <div class="row">
@@ -125,25 +121,25 @@
         <div style="display:flex;gap:0.6rem;margin-top:0.7rem;flex-wrap:wrap"><button class="btn" id="probe-play" type="button">Follow the exact path</button><button class="btn" id="probe-reset" type="button">Back to <i>t</i> = 1</button></div>
       </div>
       <div class="row">
-        <div>Plausible destinations from this point</div>
+        <div>Effective number of plausible clusters</div>
         <div class="big" id="probe-eff"></div>
         <div class="weights" id="probe-weights" aria-hidden="true"></div>
-        <div style="font-size:0.78rem;color:var(--ink-3);margin-top:0.25rem">Posterior weight of each of the eight clusters</div>
+        <div style="font-size:0.78rem;color:var(--ink-3);margin-top:0.25rem">The bars give cluster probabilities for this point and time. Eight equal bars count as eight plausible clusters. One dominant bar gives a count close to one.</div>
       </div>
       <div class="row" id="probe-text"></div>
       <ul class="legend-list">
-        <li><span class="key" style="background:var(--ink-3);height:1px"></span>Training lines through the point, darker when more likely</li>
-        <li><span class="key" style="background:var(--fm)"></span>Exact path the sample actually follows</li>
-        <li><span class="key dash"></span>One Euler step from here, landing on the average destination</li>
+        <li><span class="key" style="background:var(--ink-3);height:1px"></span>Mean training line for each cluster, darker for more likely clusters</li>
+        <li><span class="key" style="background:var(--fm)"></span>Path integrated through the exact velocity field</li>
+        <li><span class="key dash"></span>One Euler step to the average destination (cross)</li>
       </ul>
     </div>
   </div>
-  <figcaption><b>Figure 3.</b> The exact flow-matching velocity for the eight Gaussians, computed in closed form from equation (3), not by a network. Gray shapes show the data blurred to time <i>t</i>. At <i>t</i> = 1 all eight clusters are equally likely, so the average destination is the empty middle. As <i>t</i> shrinks, one cluster takes over and the path swings toward it.</figcaption>
+  <figcaption><b>Figure 3.</b> This probe always uses eight Gaussians, for which the optimal velocity has a closed form. The gray shading shows where samples concentrate at the selected time. The colored curve follows the field in many small numerical steps. The cross shows what one step predicts from the same point.</figcaption>
 </figure>
 
 <div class="prose">
 
-<p>So curvature is built into flow matching with random pairs. The exact solution's paths are on average {{eight.models.exact.excess_length:pct0}} longer than the straight line between their endpoints. The trained network's are {{eight.models.fm.excess_length:pct0}} longer, so the network has learned the curved field faithfully, and the bend is no fault of the training. On the other datasets the detours are longer still, up to {{derived.max_excess:pct0}} on the rings, while one round of reflow brings every dataset under {{derived.max_rf2_excess:pct1}}. The averaging is visible in the training loss too. Flow matching's loss on eight Gaussians stops at {{eight.models.fm.final_loss:f2}}. That is the irreducible part of equation (2), $\mathbb E\lVert \varepsilon - x - v^\star\rVert^2 = {{eight.irreducible_loss:f2}}$, which we can compute exactly here. It measures how much the crossing lines disagree, and no network can go below it. Reflow's loss falls to {{eight.models.rf2.final_loss:f4}}.</p>
+<p>On eight Gaussians, paths through the exact field are {{eight.models.exact.excess_length:pct0}} longer on average than the direct distance between their endpoints. The trained model gives {{eight.models.fm.excess_length:pct0}} extra length. Along a typical path, the likely destination shifts from the center toward one cluster. A sampler taking many steps follows that turn. One Euler step only sees the initial velocity. After one round of reflow, extra path length drops to {{eight.models.rf2.excess_length:pct1}}.</p>
 
 </div>
 
@@ -153,23 +149,23 @@
   <div class="controls" style="margin-top:0.6rem">
     <div class="control"><span class="label" id="lab-loss-data">Data</span><div class="swatches" id="loss-data" role="group" aria-labelledby="lab-loss-data"></div></div>
   </div>
-  <figcaption><b>Figure 4.</b> Training loss (equation 2, smoothed) against training step, on a log scale. Each reflow run starts from the previous model's weights, so its curve starts low. The dashed line is the lowest loss any network can reach with random pairs, computed from the exact velocity. It exists only for eight Gaussians, the one dataset with a closed form.</figcaption>
+  <figcaption><b>Figure 4.</b> Each curve tracks the smoothed training loss for one run. On eight Gaussians, the final value for random pairs is {{eight.models.fm.final_loss:f3}}. The dashed line estimates the minimum expected loss for independent pairs. Evaluating the exact field on 400,000 draws gives {{eight.irreducible_loss:f3}} with a Monte Carlo standard error of {{eight.irreducible_loss_se:f3}}. On those same draws, the fitted velocity differs from the optimum by {{eight.fm_excess_loss:f4}} in mean squared error. Reflow ends at {{eight.models.rf2.final_loss:f4}} on its own training targets. Figure 5 measures the quality of the samples.</figcaption>
 </figure>
 
 <div class="prose">
 
-<h2>Reflow: pair each noise sample with where it actually goes</h2>
+<h2>How much does reflow save at sampling time?</h2>
 
-<p>Reflow (Liu et al., 2022, where it is called rectification) keeps the loss and changes the pairs:</p>
+<p>One round of reflow has two steps.</p>
 
 <ol>
-  <li>Draw {{config.n_pairs:int}} noise samples $\varepsilon$ and integrate the trained model's ODE accurately (here, {{config.pair_rk4_steps:int}} fourth-order Runge–Kutta steps) to get the outputs $\hat x$.</li>
-  <li>Train a new network, starting from the old weights, with the same loss (2), but on the fixed pairs $(\hat x, \varepsilon)$ instead of independent ones.</li>
+  <li>Start from {{config.n_pairs:int}} noise samples and run the trained model with {{config.pair_rk4_steps:int}} fourth-order Runge–Kutta steps. Keep each noise sample $\varepsilon$ and its generated endpoint $\hat x$.</li>
+  <li>Starting from the same weights, train on the straight lines joining these fixed pairs $(\hat x,\varepsilon)$, using equation (2).</li>
 </ol>
 
-<p>The new pairs come from a flow, and a flow's trajectories never cross: two particles at the same place and time have the same velocity, so they stay together. Replace each curved trajectory by the straight line between its endpoints and the lines still rarely meet, as Figure 2 shows. Through almost every $(z, t)$ there is then a single line, so the regression target is close to deterministic. The average in equation (3) is an average over one destination, and one Euler step lands on that destination. Liu et al. prove two guarantees: rectification never increases the transport cost, and repeating it drives the coupling toward one whose paths are exactly straight.</p>
+<p>Figure 2 shows that these straight lines give the network more consistent targets on the datasets tested. The effect on sampling depends on both direction and speed. A single Euler step is exact for a path with constant velocity. Even a geometrically straight path can have one-step error if the sample speeds up or slows down.</p>
 
-<p>Figure 5 measures the payoff. For every dataset it plots sample error against the number of network evaluations, for flow matching, one and two rounds of reflow, and a third way of pairing that we return to below. Switch to Heun's method to see whether a better ODE solver alone would fix flow matching.</p>
+<p>Figure 5 compares sampling methods at the same number of velocity evaluations. Each call to the network produces one velocity estimate. Euler uses one call per step. Heun uses two, so compare the curves at the same horizontal coordinate when you change solvers.</p>
 
 </div>
 
@@ -181,41 +177,35 @@
     <div class="control"><span class="label" id="lab-solver">Solver</span><div class="seg" id="steps-solver" role="group" aria-labelledby="lab-solver"><button type="button" data-v="euler" aria-pressed="true">Euler</button><button type="button" data-v="heun" aria-pressed="false">Heun</button></div></div>
   </div>
   <details class="table-view"><summary>Show these numbers as a table</summary><div class="table-scroll" id="steps-table"></div></details>
-  <figcaption><b>Figure 5.</b> Sample error (sliced Wasserstein distance to 5,000 held-out data points, lower is better) against the number of network evaluations, both on log scales. Euler's method uses one evaluation per step and Heun's uses two. The shaded band at the bottom is the sampling floor: two independent sets of 5,000 real samples differ by about this much, so nothing can reliably score below it. Hover for exact values. Click a point to send its step count to Figure 1.</figcaption>
+  <figcaption><b>Figure 5.</b> Each point compares generated samples with held-out data at one evaluation budget. Both axes use log scales. The horizontal reference gives the distance between two independent sets of 5,000 real samples. Hover over a budget or open the table for the values. Clicking a point sets Figure 1 to the corresponding number of steps. Figure 1 always uses Euler.</figcaption>
 </figure>
 
 <div class="prose">
 
-<p>Three things stand out. First, with one evaluation, flow matching's error is {{derived.eight.onestep_ratio:x0}} reflow's on eight Gaussians, and between {{derived.min_ratio:int}} and {{derived.max_ratio:int}} times on the other datasets. Second, a better solver does not rescue it. Heun's method helps flow matching at moderate budgets, but with one step (two evaluations) its error on eight Gaussians is still {{eight.models.fm.heun.1:f2}}, {{derived.eight.heun_ratio:x0}} reflow's one-evaluation error. The problem is not the solver's order but the shape of the paths: any solver allowed only a few steps cuts the corners of a curved path. Third, a second round of reflow buys little. The paths are already nearly straight after one, as Table 1 shows.</p>
+<p>With a budget of two evaluations on eight Gaussians, the original model scores {{eight.models.fm.euler.2:f3}} with Euler and {{eight.models.fm.heun.1:f3}} with Heun. Reflow scores {{eight.models.rf2.euler.2:f3}} with Euler. At eight evaluations Heun does help the original model ({{eight.models.fm.heun.4:f3}}, compared with Euler’s {{eight.models.fm.euler.8:f3}}). Reflow shows its largest advantage when only one or two evaluations are available.</p>
 
 </div>
 
 <figure class="wide" id="fig-table">
   <div class="table-scroll" id="geom-table"></div>
-  <figcaption><b>Table 1.</b> Path geometry and cost for the dataset selected in Figure 5. Extra length is the average path length divided by the straight distance between its endpoints, minus one. Straightness is Liu et al.'s measure $\int_0^1 \mathbb E\lVert (z_1 - z_0) - v(z_t,t)\rVert^2\,dt$, which is zero exactly when every path is a straight line traversed at constant speed. Training times are for 2 CPU cores.</figcaption>
+  <figcaption><b>Table 1.</b> For each path, divide its length by the distance between its endpoints and subtract one. <i>Extra length</i> averages this quantity over paths. <i>Straightness</i> measures the mean squared difference between the instantaneous velocity and the path’s net displacement over the unit time interval. Zero means constant velocity. Geometry uses 2,000 paths and 128 Euler steps. Timings cover each training run on two CPU threads, including minibatch assignments where applicable. Generating reflow pairs takes additional time.</figcaption>
 </figure>
 
 <div class="prose">
 
-<h2>What straightening costs</h2>
+<h2>Training cost and limitations</h2>
 
-<p>Reflow is not free, and its benefits are bounded.</p>
+<p>Each reflow round needs {{config.n_pairs:int}} generated endpoints. At {{derived.pair_evals_each:int}} velocity evaluations per starting point, that is {{derived.pair_evals_total_m:f0}} million individual point evaluations before retraining. The implementation batches these computations.</p>
 
-<ul>
-  <li><strong>It costs a second training run plus a large sampling job.</strong> Each round needs {{config.n_pairs:int}} full ODE solves at {{derived.pair_evals_each:int}} network evaluations each, {{derived.pair_evals_total_m:f0}} million evaluations in all, before the new model trains. At image scale, generating the reflow dataset becomes a major cost.</li>
-  <li><strong>It can only copy its teacher.</strong> The reflowed model learns to reproduce flow matching's own samples, so its many-step quality cannot beat flow matching's, and any mistake flow matching makes is inherited. On eight Gaussians, both reach about the sampling floor at 128 steps ({{eight.models.fm.euler.128:f3}} and {{eight.models.rf2.euler.128:f3}}). What reflow buys is reaching that quality in one step, not reaching a better quality.</li>
-  <li><strong>Repeating it has diminishing returns.</strong> A second round straightens a little further, but the one-step error barely moves, and each round can add a little error of its own, from the ODE solver and the finite set of pairs.</li>
-</ul>
+<p>The teacher supplies the endpoints, so reflow can inherit gaps in its coverage. At 128 Euler steps on eight Gaussians, the original model and the reflowed model score {{eight.models.fm.euler.128:f3}} and {{eight.models.rf2.euler.128:f3}}. A second round changes the one-step error from {{eight.models.rf2.euler.1:f3}} to {{eight.models.rf3.euler.1:f3}}. These results cover five two-dimensional distributions and one training run per configuration.</p>
 
-<h3>A cheaper alternative: pair well from the start</h3>
+<h3>Choosing pairs during the first training run</h3>
 
-<p>Instead of training twice, one can choose better pairs during the first training run. Minibatch optimal transport (Tong et al., 2024; Pooladian et al., 2023) draws a batch of data and a batch of noise, then pairs them by solving an assignment problem that minimizes total squared distance. These pairs also rarely conflict ({{eight.pairs.minibatch_ot.conflicts:pct2}} on eight Gaussians, against {{eight.pairs.independent.conflicts:pct1}} for random pairs), and the resulting model, plotted in amber in Figure 5, gets most of reflow's benefit with no second training run. Its one-step error is {{eight.models.ot.euler.1:f3}}, against {{eight.models.rf2.euler.1:f3}} for reflow. The price is an assignment problem for every batch. Solved exactly on a CPU, as here, that made training about {{derived.eight.ot_slowdown:int}} times slower on eight Gaussians; approximate solvers on a GPU cost far less. The guarantee is also weaker. A batch is a tiny sample of the full distribution, and in high dimensions batch-level matchings get much worse at approximating the true optimal pairing, so the straightening it buys shrinks.</p>
-
-<p>At scale, reflow is one ingredient of InstaFlow (Liu et al., 2024), which reflows Stable Diffusion and then distills the result into a model that generates an image in a single step.</p>
+<p>Minibatch optimal transport pairs noise with data to minimize total squared distance within each batch. On eight Gaussians this produces a one-step error of {{eight.models.ot.euler.1:f3}}, compared with {{eight.models.rf2.euler.1:f3}} for reflow. It uses one training run, but solving the assignment for every batch made that run about {{derived.eight.ot_slowdown:int}} times as long as training with independent pairs on the same CPU.</p>
 
 <h2>Try it on your own data</h2>
 
-<p>Draw any shape in the left panel, or keep the smiley, then press <i>Train</i>. Your browser trains a small flow-matching model on your points, builds reflow pairs from that model's own outputs, and retrains: the same recipe as above with a smaller network (64 units per layer) and fewer steps. On a laptop it takes well under a minute, and the bar shows where it is.</p>
+<p>Press <i>Train</i> to use the smiley, or press <i>Clear</i> and draw your own data. Two separated clusters make the one-step comparison easy to see. After training, switch between 1 and 32 steps and look at which parts of your drawing each model recovers.</p>
 
 </div>
 
@@ -242,36 +232,31 @@
     <div class="control" style="min-width:16rem;flex:1"><span class="label" id="draw-status" role="status">Ready to train on your data.</span><div class="progress"><span id="draw-bar"></span></div></div>
     <div class="control"><span class="label" id="lab-draw-steps">Euler steps</span><div class="seg" id="draw-steps" role="group" aria-labelledby="lab-draw-steps"><button type="button" data-v="1" aria-pressed="true">1</button><button type="button" data-v="2" aria-pressed="false">2</button><button type="button" data-v="4" aria-pressed="false">4</button><button type="button" data-v="8" aria-pressed="false">8</button><button type="button" data-v="32" aria-pressed="false">32</button></div></div>
   </div>
-  <figcaption><b>Figure 6.</b> Training runs on this page, in a background thread, with no server involved. Your points are blurred slightly (Gaussian, standard deviation 0.06) to make a smooth distribution. Flow matching trains for 3,200 steps on batches of 128 points. Reflow builds 2,048 pairs with 16 Runge–Kutta steps each, then trains for 1,800 more steps from the flow-matching weights. With this small budget the samples are blurrier than in the figures above, but the comparison is the same: one step of flow matching collapses toward the middle, and one step of the reflowed model does about as well as many steps of flow matching. Errors compare 700 samples against 700 points drawn from your data. The floor compares two independent draws of your data.</figcaption>
+  <figcaption><b>Figure 6.</b> Both models train in your browser. The target distribution is your drawing with Gaussian jitter (standard deviation 0.06). The smaller network trains for 3,200 updates on independent pairs, then 1,800 on 2,048 reflow pairs. Each error compares 700 generated points with 700 draws from the target. Thin strokes and small clusters can be hard to reproduce at this training budget.</figcaption>
 </figure>
 
 <div class="prose">
 
 <h2>Methods</h2>
 
-<p><strong>Data.</strong> Five two-dimensional distributions at roughly unit scale: eight Gaussians (standard deviation 0.15 on a circle of radius 2), two moons, a checkerboard, a two-armed spiral and two rings. Training draws from a fixed pool of 200,000 points, and evaluation uses 5,000 different ones.</p>
+<p>For the five preset datasets, the first model trains on a pool of 200,000 points. Every model is evaluated against the same 5,000 held-out points for that dataset, starting from the same 5,000 noise samples. The eight Gaussian clusters have standard deviation 0.15 and centers on a circle of radius 2.</p>
 
-<p><strong>Network.</strong> Every model is the same multilayer perceptron: the point $(z_1, z_2)$ and 16 Fourier features of time, $\sin(k\pi t)$ and $\cos(k\pi t)$ for $k = 1, \dots, 8$, feed three hidden layers of 96 SiLU units, about 20,600 parameters. Weights are stored as 16-bit floats, and all reported numbers use those rounded weights.</p>
+<p>The preset models take two spatial coordinates and 16 time features ($\sin(k\pi t)$ and $\cos(k\pi t)$ for $k=1,\ldots,8$). Each has three hidden layers of 96 SiLU units. The browser loads weights rounded to 16-bit precision. The sample errors use those same weights. Figure 4 shows losses recorded during training, before rounding.</p>
 
-<p><strong>Training.</strong> Adam with a cosine learning-rate schedule and gradient clipping, batch size 512. Flow matching and minibatch optimal transport train for {{config.fm.steps:int}} steps from scratch. Each reflow round trains for {{config.reflow.steps:int}} steps from the previous weights, on {{config.n_pairs:int}} pairs.</p>
+<p>Flow matching and minibatch optimal transport train for {{config.fm.steps:int}} updates. Reflow starts from the previous weights and trains for {{config.reflow.steps:int}} additional updates per round. All three use Adam, batches of 512, gradient clipping and a cosine learning-rate schedule after warmup.</p>
 
-<p><strong>Error metric.</strong> The sliced Wasserstein distance projects two point clouds onto 256 random directions, where optimal matching is just sorting, and averages the mean gap between sorted projections. It is in the same units as the data, and it is zero only for identical distributions. Its sampling floor is the distance between two independent samples of real data.</p>
-
-<p><strong>This page runs the real models.</strong> The browser evaluates the trained networks directly, in plain JavaScript, on background threads. A test in the repository checks that it reproduces PyTorch to within a few parts per million.</p>
-
-<span class="note">Every number on this page comes from scripts/run_all.py in the repository, which retrains everything from scratch in about half an hour on two CPU cores. A notebook there retrains any one dataset in Colab.</span>
+<p>To compute sliced Wasserstein distance, project the generated and held-out points onto a line. Sort each set of projections and take the mean absolute difference between corresponding entries. Average over 256 directions for the preset datasets and 64 for the drawing. The result has the same units as the coordinates. Two samples drawn from the same distribution usually have a positive distance because each contains finitely many points.</p>
 
 <h2>References</h2>
 
 <ol class="refs">
-  <li>Albergo, M. S. and Vanden-Eijnden, E. <i>Building Normalizing Flows with Stochastic Interpolants.</i> ICLR 2023.</li>
-  <li>Esser, P. et al. <i>Scaling Rectified Flow Transformers for High-Resolution Image Synthesis.</i> ICML 2024.</li>
-  <li>Lipman, Y., Chen, R. T. Q., Ben-Hamu, H., Nickel, M. and Le, M. <i>Flow Matching for Generative Modeling.</i> ICLR 2023.</li>
-  <li>Liu, X., Gong, C. and Liu, Q. <i>Flow Straight and Fast: Learning to Generate and Transfer Data with Rectified Flow.</i> ICLR 2023.</li>
-  <li>Liu, X., Zhang, X., Ma, J., Peng, J. and Liu, Q. <i>InstaFlow: One Step is Enough for High-Quality Diffusion-Based Text-to-Image Generation.</i> ICLR 2024.</li>
-  <li>Pooladian, A.-A., Ben-Hamu, H., Domingo-Enrich, C., Amos, B., Lipman, Y. and Chen, R. T. Q. <i>Multisample Flow Matching: Straightening Flows with Minibatch Couplings.</i> ICML 2023.</li>
-  <li>Rabin, J., Peyré, G., Delon, J. and Bernot, M. <i>Wasserstein Barycenter and its Application to Texture Mixing.</i> SSVM 2011.</li>
-  <li>Tong, A. et al. <i>Improving and Generalizing Flow-Based Generative Models with Minibatch Optimal Transport.</i> TMLR 2024.</li>
+
+  <li>Lipman, Y. et al. <i>Flow Matching for Generative Modeling.</i> ICLR 2023. <a href="https://arxiv.org/abs/2210.02747">Paper</a></li>
+  <li>Liu, X., Gong, C. and Liu, Q. <i>Flow Straight and Fast: Learning to Generate and Transfer Data with Rectified Flow.</i> ICLR 2023. <a href="https://arxiv.org/abs/2209.03003">Paper</a></li>
+
+  <li>Pooladian, A.-A. et al. <i>Multisample Flow Matching: Straightening Flows with Minibatch Couplings.</i> ICML 2023. <a href="https://proceedings.mlr.press/v202/pooladian23a.html">Paper</a></li>
+
+  <li>Tong, A. et al. <i>Improving and Generalizing Flow-Based Generative Models with Minibatch Optimal Transport.</i> TMLR 2024. <a href="https://arxiv.org/abs/2302.00482">Paper</a></li>
 </ol>
 
 </div>

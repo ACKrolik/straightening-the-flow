@@ -122,28 +122,30 @@ const FlowEngine = (() => {
     }
     // posterior over components and per-component E[x | z, k] at a single point
     posterior(zx, zy, t) {
-      const tt = Math.max(t, 1e-4), s2 = this.s2, sig2 = (1 - tt) ** 2 * s2 + tt * tt, K = this.K;
+      const s2 = this.s2, sig2 = (1 - t) ** 2 * s2 + t * t, K = this.K;
       const r = new Float64Array(K), ex = [];
       let mx = -Infinity;
       for (let k = 0; k < K; k++) {
-        const cx = (1 - tt) * this.mu[k][0], cy = (1 - tt) * this.mu[k][1];
+        const cx = (1 - t) * this.mu[k][0], cy = (1 - t) * this.mu[k][1];
         r[k] = this.logw[k] - 0.5 * ((zx - cx) ** 2 + (zy - cy) ** 2) / sig2;
         if (r[k] > mx) mx = r[k];
-        const g = (1 - tt) * s2 / sig2;
+        const g = (1 - t) * s2 / sig2;
         ex.push([this.mu[k][0] + g * (zx - cx), this.mu[k][1] + g * (zy - cy)]);
       }
       let sum = 0;
       for (let k = 0; k < K; k++) { r[k] = Math.exp(r[k] - mx); sum += r[k]; }
       for (let k = 0; k < K; k++) r[k] /= sum;
-      return { r, ex, t: tt };
+      return { r, ex, t };
     }
     velocity(Z, P, t, out) {
       this.evals += P;
+      const variance = (1 - t) ** 2 * this.s2 + t * t, scale = t - (1 - t) * this.s2;
       for (let p = 0; p < P; p++) {
-        const zx = Z[2 * p], zy = Z[2 * p + 1], { r, ex, t: tt } = this.posterior(zx, zy, t);
+        const zx = Z[2 * p], zy = Z[2 * p + 1], { r } = this.posterior(zx, zy, t);
         let mx = 0, my = 0;
-        for (let k = 0; k < this.K; k++) { mx += r[k] * ex[k][0]; my += r[k] * ex[k][1]; }
-        out[2 * p] = (zx - mx) / tt; out[2 * p + 1] = (zy - my) / tt;
+        for (let k = 0; k < this.K; k++) { mx += r[k] * this.mu[k][0]; my += r[k] * this.mu[k][1]; }
+        out[2 * p] = (scale * zx - t * mx) / variance;
+        out[2 * p + 1] = (scale * zy - t * my) / variance;
       }
       return out;
     }

@@ -12,7 +12,7 @@ const json = (p) => JSON.parse(read(p));
 // ---------- data ----------
 const meta = json("web/data/meta.json");
 const config = json("results/config.json");
-const order = meta.order.filter((d) => fs.existsSync(path.resolve(ROOT, `results/${d}.json`)));
+const order = meta.order;
 const metrics = {}, datasets = {}, logs = {};
 for (const d of order) {
   metrics[d] = json(`results/${d}.json`);
@@ -23,25 +23,16 @@ for (const d of order) {
     logs[d][m] = { step: L.step, loss: L.loss.map((v) => +v.toPrecision(4)) };
   }
 }
-const derived = { pair_evals_each: config.pair_rk4_steps * 4, pair_evals_total_m: (config.n_pairs * config.pair_rk4_steps * 4) / 1e6 };
-for (const d of order) {
-  const m = metrics[d].models, target = m.rf2.euler["1"];
-  const match = config.euler_k.find((k) => m.fm.euler[String(k)] <= target);
-  derived[d] = {
-    fm_steps_to_match: match ?? null,
-    onestep_ratio: m.fm.euler["1"] / m.rf2.euler["1"],
-    reflow_one_in: metrics[d].pairs.reflow.conflicts > 0 ? Math.round(1 / metrics[d].pairs.reflow.conflicts / 1000) * 1000 : null,
-  };
-}
-for (const d of order) {
-  derived[d].ot_slowdown = metrics[d].models.ot.train_seconds / metrics[d].models.fm.train_seconds;
-  derived[d].heun_ratio = metrics[d].models.fm.heun["1"] / metrics[d].models.rf2.euler["1"];
-}
-const fmx = order.map((d) => metrics[d].models.fm.excess_length), rfx = order.map((d) => metrics[d].models.rf2.excess_length);
-derived.max_excess = Math.max(...fmx);
-derived.max_rf2_excess = Math.max(...rfx);
-const others = order.filter((d) => d !== "eight").map((d) => derived[d].onestep_ratio);
-derived.min_ratio = Math.min(...others); derived.max_ratio = Math.max(...others);
+const eight = metrics.eight.models;
+const evalsPerPair = 4 * config.pair_rk4_steps;
+const derived = {
+  pair_evals_each: evalsPerPair,
+  pair_evals_total_m: config.n_pairs * evalsPerPair / 1e6,
+  eight: {
+    fm_steps_to_match: config.euler_k.find((k) => eight.fm.euler[k] <= eight.rf2.euler[1]),
+    ot_slowdown: eight.ot.train_seconds / eight.fm.train_seconds,
+  },
+};
 const ctx = { ...metrics, config, derived };
 
 // ---------- template ----------
@@ -57,9 +48,7 @@ function format(v, f) {
   if (v == null) throw new Error(`null value for format ${f}`);
   if (/^f\d$/.test(f)) return v.toFixed(+f[1]);
   if (/^pct\d$/.test(f)) return `${(100 * v).toFixed(+f[3])}%`;
-  if (f === "x0") return `${Math.round(v)} times`;
   if (f === "int") return Math.round(v).toLocaleString("en-US");
-  if (f === "x0") return `${Math.round(v)} times`;
   throw new Error(`unknown format ${f}`);
 }
 let html = read("web/src/index.html");
@@ -67,7 +56,7 @@ html = html.replace(/\{\{([\w.]+):(\w+)\}\}/g, (_, key, f) => format(lookup(key)
 if (/\{\{/.test(html)) throw new Error("unfilled template value");
 
 // ---------- math ----------
-const kopts = { throwOnError: true, strict: "ignore", output: "html" };
+const kopts = { throwOnError: true, strict: "ignore", output: "htmlAndMathml" };
 html = html.replace(/\$\$([\s\S]+?)\$\$/g, (_, tex) => katex.renderToString(tex, { ...kopts, displayMode: true }));
 html = html.replace(/\$([^$\n]+?)\$/g, (_, tex) => katex.renderToString(tex, kopts));
 

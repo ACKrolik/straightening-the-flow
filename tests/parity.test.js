@@ -23,6 +23,7 @@ for (const [key, ref] of Object.entries(fx.models)) {
 if (fx.exact) {
   const ex = new E.ExactGMM(fx.exact.gmm);
   for (const t of Object.keys(fx.exact.velocity)) cmp(`exact v(z, t=${t})`, ex.velocity(Z, P, +t, new Float32Array(2 * P)), fx.exact.velocity[t], 1e-4);
+  cmp("exact v(z, t=0)", ex.velocity(Z, P, 0, new Float32Array(2 * P)), Z.map(x => -x), 1e-7);
 }
 console.log(fails ? `${fails} FAILED (worst ${worst.toExponential(2)})` : `all passed (worst ${worst.toExponential(2)})`);
 process.exit(fails ? 1 : 0);

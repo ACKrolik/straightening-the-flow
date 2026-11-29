@@ -26,19 +26,22 @@ class ExactGMMVelocity:
         w = torch.full((k,), 1.0 / k) if weights is None else torch.as_tensor(weights, dtype=torch.float32)
         self.logw = torch.log(w / w.sum())
 
+    def _conditional_center(self, z, t, variance):
+        centers = (1 - t[:, None]) * self.mu[None]
+        distance_sq = (z[:, None] - centers).square().sum(2)
+        weights = torch.softmax(self.logw - 0.5 * distance_sq / variance, dim=1)
+        return weights @ self.mu.to(weights.dtype)
+
     def posterior_mean(self, z: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-        t = t[:, None]
-        sig2 = (1 - t) ** 2 * self.s2 + t ** 2  # (n, 1)
-        centers = (1 - t)[:, :, None] * self.mu.T[None]  # (n, 2, k)
-        d2 = ((z[:, :, None] - centers) ** 2).sum(1)  # (n, k)
-        logr = self.logw[None] - 0.5 * d2 / sig2
-        r = torch.softmax(logr, 1)  # (n, k)
-        gain = (1 - t) * self.s2 / sig2  # (n, 1)
-        ex_k = self.mu.T[None] + gain[:, :, None] * (z[:, :, None] - centers)  # (n, 2, k)
-        return (ex_k * r[:, None, :]).sum(2)
+        t = t.reshape(-1, 1)
+        variance = (1 - t).square() * self.s2 + t.square()
+        center = self._conditional_center(z, t, variance)
+        gain = (1 - t) * self.s2 / variance
+        return center + gain * (z - (1 - t) * center)
 
     def __call__(self, z: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-        if t.dim() == 0:
-            t = t.expand(z.shape[0])
-        tc = t.clamp_min(1e-4)
-        return (z - self.posterior_mean(z, tc)) / tc[:, None]
+        t = t.reshape(-1, 1)
+        variance = (1 - t).square() * self.s2 + t.square()
+        center = self._conditional_center(z, t, variance)
+        # Gaussian conditioning on each component, including the endpoint v(z, 0) = -z.
+        return ((t - (1 - t) * self.s2) * z - t * center) / variance

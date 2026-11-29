@@ -4,7 +4,7 @@
   "description": "Builds the single-file interactive page",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node ../tests/parity.test.js data ../results/parity_fixture.json"
+    "test": "node ../tests/parity.test.js data ../results/parity_fixture.json && node ../tests/trainer.test.js"
   },
   "devDependencies": {
     "@fontsource/charis-sil": "5.3.0",

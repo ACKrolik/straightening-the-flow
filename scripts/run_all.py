@@ -6,11 +6,10 @@ For each dataset:
   rf3  reflow again, from rf2's own pairs
   ot   flow matching with minibatch optimal-transport pairs (no second training run)
 
-Weights are rounded to float16 before anything is measured, so every number in
-results/metrics.json is reproduced exactly by the browser engine.
+The trained networks are rounded to float16 before evaluating sample quality and path geometry.
 
-usage:  python scripts/run_all.py            # all datasets (about 12 minutes on 2 CPU cores)
-        python scripts/run_all.py eight      # just one
+usage:  python scripts/run_all.py --force          # retrain all five datasets
+        python scripts/run_all.py eight --force    # retrain just one
 Re-running skips datasets that already have results unless --force is given.
 """
 import json
@@ -114,27 +113,38 @@ def run(name):
 
     # geometry of the training pairs themselves (see stflow/pairs.py)
     out["pairs"] = pair_report(name, nets["fm"])
-    rnd_noise, rnd_data = D.noise(20_000, seed=21), D.sample(name, 20_000, seed=22)
+    rnd_data = D.sample(name, 20_000, seed=22)
 
     # the exact optimal velocity, for datasets that are Gaussian mixtures
     if name in D.GMM:
         g = D.GMM[name]
         ex = ExactGMMVelocity(g["means"], g["std"], g["weights"])
         out["models"]["exact"] = evaluate(ex, eps, test, "exact")
-        # irreducible flow-matching loss: E || (eps - x) - v*(z_t, t) ||^2 with independent pairs
+        # Monte Carlo estimate of E || (eps - x) - v*(z_t, t) ||^2 with independent pairs.
         n = 400_000
         x = D.sample(name, n, seed=31)
         e = D.noise(n, seed=32)
         t = torch.from_numpy(np.random.default_rng(33).uniform(0, 1, n)).float()
         z = (1 - t[:, None]) * x + t[:, None] * e
-        out["irreducible_loss"] = ((e - x - ex(z, t)) ** 2).sum(1).mean().item()
+        exact_velocity = ex(z, t)
+        losses = (e - x - exact_velocity).square().sum(1)
+        out["irreducible_loss"] = losses.mean().item()
+        out["irreducible_loss_se"] = losses.std().item() / np.sqrt(n)
+        # For squared loss, the mean squared distance to the conditional mean is excess risk.
+        with torch.no_grad():
+            fitted_velocity = torch.cat([nets["fm"](zz, tt) for zz, tt in zip(z.split(8192), t.split(8192))])
+        excess = (fitted_velocity - exact_velocity).square().sum(1)
+        out["fm_excess_loss"] = excess.mean().item()
+        out["fm_excess_loss_se"] = excess.std().item() / np.sqrt(n)
 
     # what the page draws
+    # The moons sampler groups points by arc. Draw a random subset before displaying a prefix.
+    display_indices = np.random.default_rng(42).choice(len(rnd_data), size=600, replace=False)
     web = {
         "label": D.LABELS[name],
         "floor": floor,
         "points": export_points(D.sample(name, 1500, seed=41), 3),
-        "pairs_independent": [export_points(rnd_noise[:600], 3), export_points(rnd_data[:600], 3)],
+        "pairs_independent": [export_points(e1[:600], 3), export_points(rnd_data[display_indices], 3)],
         "pairs_reflow": [export_points(e1[:600], 3), export_points(x1[:600], 3)],
         "models": {k: export_mlp(v) for k, v in nets.items()},
     }
@@ -148,11 +158,15 @@ if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     force = "--force" in sys.argv
     names = args or list(D.DATASETS)
+    ran = False
     for name in names:
         if os.path.exists(f"{OUT}/{name}.json") and not force:
             print(f"skip {name} (results exist; use --force)")
             continue
         run(name)
+        ran = True
+    if not ran:
+        sys.exit(0)
     meta = {
         "width": WIDTH, "depth": DEPTH, "fm": vars(FM_CFG), "reflow": vars(RF_CFG), "ot": vars(OT_CFG),
         "n_pairs": N_PAIRS, "pair_rk4_steps": PAIR_RK4_STEPS, "euler_k": EULER_K, "heun_k": HEUN_K,

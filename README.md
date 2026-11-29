@@ -1,27 +1,18 @@
 # Straightening the flow
 
-Flow-matching models turn noise into data by integrating a learned velocity field, and they need many integration steps because the paths they learn are curved. This project shows where the curvature comes from. Training pairs noise with data at random, those training lines cross, and the best any network can do where they cross is predict the average direction. It then shows how one round of **reflow** (Liu et al., 2022) fixes this: retraining on the model's own noise-to-sample pairs straightens the paths until a single Euler step is enough.
+Why do the samples from a flow-matching model bunch up in the middle of eight well-separated clusters when you take one Euler step? With independent training pairs, the noise at the start of sampling gives no information about its paired data point. The best one-step prediction is the mean of the data. Reflow pairs each starting point with the endpoint the first model generates from it. On these five datasets, that change makes the paths straighter and reduces one-step error.
 
-All of it is an interactive page that runs the trained networks live in the browser: [`docs/index.html`](docs/index.html). It is a single self-contained file, so it works offline.
+Download [the standalone HTML](docs/index.html) and open it in a browser. Start with eight Gaussians and switch from one Euler step to 16. The gray points show the target distribution, and both models start from the same noise. The page works offline.
 
-![One Euler step from the same noise: flow matching collapses to the middle of the data, while the reflowed model lands on it](assets/one-step.gif)
+![Flow matching concentrates near the center while reflow reaches the eight clusters.](assets/one-step.gif)
 
-## What the page shows
-
-| Figure | Question it answers |
-|---|---|
-| 1. Side-by-side sampling | How do flow matching and reflow compare at 1 to 128 Euler steps, from the same noise? |
-| 2. Training pairs | What does each pairing ask the network to learn, and how often do two training lines give it conflicting targets? |
-| 3. Exact-field probe | Why do the paths bend? Uses the closed-form optimal velocity for a Gaussian mixture: drag a point, move time, and see one Euler step land on the *average* possible destination. |
-| 4. Training loss | Flow matching's loss stops at the irreducible value computed from the exact velocity (3.718 against 3.717). Reflow's falls to 0.0014. |
-| 5. Error against evaluations | Is a better ODE solver enough? (No.) How do one and two rounds of reflow and minibatch optimal-transport pairing compare? |
-| 6. Draw your own data | The same recipe, trained from scratch in your browser on whatever you draw. |
+*One Euler step on eight Gaussians. Gray dots are target data.*
 
 ## Results
 
-Sliced Wasserstein distance to 5,000 held-out points (lower is better). The sampling floor is the distance between two independent real samples.
+Each entry in the error columns is a sliced Wasserstein distance between 5,000 generated samples and 5,000 held-out points. Lower is better. The first numeric column compares two samples of real data to give a sense of scale.
 
-| Dataset | Sampling floor | Flow matching, 1 step | Reflow, 1 step | Reflow twice, 1 step | Minibatch OT, 1 step | Flow matching, 128 steps | Extra path length, flow matching → reflow |
+| Dataset | Two real samples | Flow matching, 1 step | Reflow, 1 step | Reflow twice, 1 step | Minibatch OT, 1 step | Flow matching, 128 steps | Extra path length, flow matching → reflow |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Eight Gaussians | 0.016 | 1.246 | **0.036** | 0.030 | 0.049 | 0.021 | 80% → 0.1% |
 | Two moons | 0.014 | 0.897 | **0.031** | 0.029 | 0.043 | 0.030 | 101% → 0.2% |
@@ -29,50 +20,48 @@ Sliced Wasserstein distance to 5,000 held-out points (lower is better). The samp
 | Spiral | 0.022 | 0.907 | **0.033** | 0.033 | 0.037 | 0.034 | 219% → 0.0% |
 | Rings | 0.024 | 1.055 | **0.051** | 0.049 | 0.037 | 0.046 | 264% → 0.5% |
 
-- **The curvature is built in, not a training artifact.** On eight Gaussians the exact optimal velocity, computed in closed form, gives paths 80.1% longer than straight lines, and the trained network matches it (80.1%).
-- **One step of flow matching lands on the data mean.** From pure noise a single Euler step lands on $\mathbb E[x \mid z_1] = \mathbb E[x]$; on eight Gaussians the one-step samples land on average 0.055 from the mean, in a region with no data.
-- **A better solver does not fix it.** Heun's method with one step (two evaluations) still scores 0.53–0.87.
-- **Reflow pairs almost never conflict.** Two random training lines meet at the same place and time with different directions 2.8–3.3% of the time. For reflow pairs the rate is 0–0.003%.
-- **Reflow can only copy its teacher.** Its many-step error matches flow matching's, and a second round barely helps.
+On eight Gaussians, the exact velocity field and the learned field both give paths about 80% longer than the direct distance between their endpoints. Under the exact field, one Euler step maps every noise sample to the origin. The trained model lands an average of 0.055 units from the held-out mean. The additional training cost of reflow is 60,000 generated endpoints and 5,000 weight updates per round.
 
-![Six Euler steps: flow matching's paths bend, reflow's are straight](assets/six-steps.png)
+![At six steps the red paths bend toward the clusters, while the blue paths are nearly straight.](assets/six-steps.png)
 
-## Reproduce
+*Six Euler steps from the same starting points.*
 
-```bash
-pip install -r requirements.txt
-python scripts/run_all.py        # trains every model, about 30 min on 2 CPU cores (mostly minibatch OT)
-python scripts/pair_stats.py     # pair-conflict statistics
-cd web && npm install && npm run build && npm test   # builds docs/index.html; checks the JS engine against PyTorch
+## Using the demo
+
+- **Figures 1–2.** Change the step count, then compare independent and reflow training pairs. Scrub through time to see which nearby points have different target velocities.
+- **Figure 3.** Drag the probe through the Gaussian mixture. The cross gives the endpoint of one Euler step. The curve follows the exact velocity field in many small numerical steps.
+- **Figures 4–5.** Compare prediction loss during training and sample error at a fixed number of network evaluations. The solver control changes Figure 5. The table includes each value.
+- **Figure 6.** Draw a target distribution or train on the preset smiley. A smaller model trains in the browser. Compare the endpoints after one and 32 steps.
+
+## Reproducing the experiments
+
+The repository includes the trained weights and evaluation results. To build the page and run the browser-engine and trainer checks:
+
+```sh
+cd web
+npm ci
+npm run build
+npm test
 ```
 
-Or open [`notebooks/straightening_the_flow.ipynb`](notebooks/straightening_the_flow.ipynb) in Colab, which retrains flow matching and reflow on any one dataset in a few minutes on the free CPU runtime.
+The build writes `docs/index.html` and `web/dist/straightening-the-flow.html`. These files are identical. The browser computes the animated paths from the saved weights. The preset error readouts use a separate evaluation on the larger held-out sample.
 
-## How it works
+To retrain from the repository root:
 
-- **Models.** Each model is an MLP over $(z, \sin k\pi t, \cos k\pi t)_{k=1..8}$ with three hidden layers of 96 SiLU units, about 20.6k parameters. Training uses Adam with a cosine schedule. Flow matching trains for 6,000 steps. Reflow trains for 5,000 more steps on 60,000 pairs generated with 25 RK4 steps. Weights are rounded to float16 before any evaluation, so the numbers above are exactly what the page computes.
-- **Couplings.** [`stflow/train.py`](stflow/train.py) implements independent pairs, fixed reflow pairs and minibatch optimal transport (an exact assignment per batch of 512).
-- **Exact field.** [`stflow/exact.py`](stflow/exact.py) computes $v^\star(z,t) = (z - \mathbb E[x \mid z_t = z])/t$ in closed form for isotropic Gaussian mixtures. It is checked against Monte Carlo.
-- **Browser engine.** [`web/src/engine.js`](web/src/engine.js) is a plain-JavaScript forward pass that folds the time features into a per-step bias and computes four particles at a time. It runs in Web Workers and falls back to the main thread if workers are blocked. [`tests/parity.test.js`](tests/parity.test.js) checks it against PyTorch, with a worst relative error of 4×10⁻⁶.
-- **In-browser training.** The playground uses a small Adam trainer written from scratch (`Trainer` in `engine.js`). [`tests/trainer.test.js`](tests/trainer.test.js) checks its gradients against finite differences.
-
+```sh
+python -m pip install -r requirements.txt
+python scripts/run_all.py eight --force
 ```
-stflow/            datasets, model, couplings and training, samplers, metrics, exact field, pair geometry
-scripts/           run_all.py (everything), pair_stats.py, size_sweep.py, build_notebook.py, results_table.py
-results/           metrics per dataset, training logs, float16 checkpoints, architecture sweep
-web/src/           page template, styles, engine, interactive figures; web/build.mjs inlines it all
-docs/index.html    the built page
-tests/             JS against PyTorch parity, trainer gradient check
-```
+
+Omit `eight` to retrain all five datasets. The command replaces the selected results and weights. Rebuild the page to display them. The [Colab notebook](notebooks/straightening_the_flow.ipynb) runs the independent-pair and reflow experiments for one dataset and plots the Euler results. Seeds are fixed, but retraining can give slightly different values across environments.
+
+[Training](stflow/train.py) uses a three-hidden-layer MLP with 96 units per layer for the preset experiments. The [Gaussian-mixture field](stflow/exact.py) provides an analytic comparison. [Pair statistics](stflow/pairs.py) count lines that come within 0.05 units at the same time and differ in velocity by more than 0.5. [Sampling and path metrics](stflow/metrics.py) give the definitions used in the table.
 
 ## References
 
-- Liu, Gong and Liu. *Flow Straight and Fast: Learning to Generate and Transfer Data with Rectified Flow.* ICLR 2023.
-- Lipman, Chen, Ben-Hamu, Nickel and Le. *Flow Matching for Generative Modeling.* ICLR 2023.
-- Albergo and Vanden-Eijnden. *Building Normalizing Flows with Stochastic Interpolants.* ICLR 2023.
-- Tong et al. *Improving and Generalizing Flow-Based Generative Models with Minibatch Optimal Transport.* TMLR 2024.
-- Pooladian et al. *Multisample Flow Matching: Straightening Flows with Minibatch Couplings.* ICML 2023.
-- Liu, Zhang, Ma, Peng and Liu. *InstaFlow: One Step is Enough for High-Quality Diffusion-Based Text-to-Image Generation.* ICLR 2024.
-- Esser et al. *Scaling Rectified Flow Transformers for High-Resolution Image Synthesis.* ICML 2024.
+- Lipman et al. *Flow Matching for Generative Modeling.* ICLR 2023. [Paper](https://arxiv.org/abs/2210.02747)
+- Liu, Gong and Liu. *Flow Straight and Fast: Learning to Generate and Transfer Data with Rectified Flow.* ICLR 2023. [Paper](https://arxiv.org/abs/2209.03003)
+- Pooladian et al. *Multisample Flow Matching: Straightening Flows with Minibatch Couplings.* ICML 2023. [Paper](https://proceedings.mlr.press/v202/pooladian23a.html)
+- Tong et al. *Improving and Generalizing Flow-Based Generative Models with Minibatch Optimal Transport.* TMLR 2024. [Paper](https://arxiv.org/abs/2302.00482)
 
-Made for 6.7960 Deep Learning (MIT, fall 2026), homework 5 mini-project.
+MIT 6.7960 Deep Learning, Fall 2026. Homework 5 mini-project.

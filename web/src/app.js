@@ -13,7 +13,7 @@
   const NAME = { fm: "Flow matching", rf2: "Reflow, once", rf3: "Reflow, twice", ot: "Minibatch OT pairs", exact: "Exact velocity" };
   const MODELS = ["fm", "rf2", "rf3", "ot"];
   const SHORT = { eight: "Gaussians", moons: "Moons", checker: "Checkers", spiral: "Spiral", rings: "Rings" };
-  const STEP_CHOICES = [1, 2, 3, 4, 6, 8, 16, 32, 64, 128];
+  const STEP_CHOICES = DATA.config.euler_k;
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const $ = (id) => document.getElementById(id);
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
@@ -57,6 +57,16 @@
       ctx.moveTo(X, 0); ctx.lineTo(X, h); ctx.moveTo(0, Y); ctx.lineTo(w, Y);
     }
     ctx.stroke();
+    ctx.save();
+    ctx.font = `${10 * dpr}px sans-serif`;
+    ctx.fillStyle = INK.ink2;
+    ctx.textAlign = "center";
+    for (const k of [-2, 0, 2]) ctx.fillText(k, sx(k), h - 4 * dpr);
+    ctx.textAlign = "left";
+    for (const k of [-2, 0, 2]) ctx.fillText(k, 3 * dpr, sy(k) - 2 * dpr);
+    ctx.fillText("y", 3 * dpr, 11 * dpr);
+    ctx.fillText("x", w - 10 * dpr, h - 4 * dpr);
+    ctx.restore();
   }
   const sprites = new Map();
   function dotSprite(color, diameter) {
@@ -149,6 +159,15 @@
   const slots = [];
   const jobs = new Map(), byId = new Map();
   let jobSeq = 0;
+  function useMainThread() {
+    for (const slot of slots) {
+      slot.w.terminate();
+      if (slot.current) runOnMain(slot.current);
+      for (const job of slot.queue) runOnMain(job);
+    }
+    slots.length = 0;
+    byId.clear();
+  }
   try {
     const src = $("engine-src").textContent + "\n" + WORKER_BODY;
     const url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
@@ -164,19 +183,17 @@
         if (d.done) { job.done = true; byId.delete(d.id); slot.current = null; pump(slot); }
         job.subs.forEach((f) => f(job));
       };
+      slot.w.onerror = (e) => { e.preventDefault(); useMainThread(); };
       slots.push(slot);
     }
+    URL.revokeObjectURL(url);
     slots.forEach((s) => s.w.postMessage({ type: "ping" }));
     setTimeout(() => {
       if (slots.every((s) => s.alive)) return;
-      console.warn("Background workers did not start; computing on the main thread instead.");
-      const pending = [];
-      for (const s of slots) { if (s.current) pending.push(s.current); pending.push(...s.queue); try { s.w.terminate(); } catch (e) {} }
-      slots.length = 0; byId.clear();
-      for (const job of pending) runOnMain(job);
+      useMainThread();
     }, 2500);
   } catch (err) {
-    console.warn("Workers unavailable; computing on the main thread.", err);
+    useMainThread();
   }
   // Fallback: integrate on the main thread a few steps per frame so the page stays responsive.
   const mainQueue = [];
@@ -274,16 +291,18 @@
       const e = errAt(ds, m, "euler", K);
       $(`hero-read-${m}`).innerHTML = `Sample error <span class="val">${fmt(e)}</span> after ${K} step${K > 1 ? "s" : ""}`;
     }
-    $("hero-floor").textContent = `For scale: two independent samples of real data from this distribution differ by ${fmt(M(ds).floor)}. No model can reliably score below that.`;
+    $("hero-floor").textContent = `Two independent sets of 5,000 real points gave an error of ${fmt(M(ds).floor)} on this dataset.`;
     hero.needsDraw = true;
     prefetchHero();
   }
   function prefetchHero() {
     // warm the cache for neighbouring step counts once the visible job is done
+    if (!slots.length) return;
     const ds = state.dataset, i = STEP_CHOICES.indexOf(state.steps);
     const order = [i + 1, i - 1, i + 2, i - 2, i + 3, i + 4, i + 5, i + 6, i + 7, i + 8, i + 9].filter((j) => j >= 0 && j < STEP_CHOICES.length);
     const go = () => {
-      if (!workersIdle()) return setTimeout(go, 250);
+      if (!slots.length || ds !== state.dataset) return;
+      if (!workersIdle()) { prefetchTimer = setTimeout(go, 250); return; }
       for (const j of order) {
         const K = STEP_CHOICES[j];
         if (K > 32 || ds !== state.dataset) continue;
@@ -349,8 +368,8 @@
     const rulerSvg = $("hero-steps");
     buildRuler(rulerSvg, STEP_CHOICES, () => state.steps, (K) => setState({ steps: K }));
     let rw = rulerSvg.getBoundingClientRect().width;
-    new ResizeObserver(() => { const w = rulerSvg.getBoundingClientRect().width; if (Math.abs(w - rw) > 4) { rw = w; buildRuler(rulerSvg, STEP_CHOICES, () => state.steps, (K) => setState({ steps: K }), true); } }).observe(rulerSvg);
-    $("hero-replay").addEventListener("click", () => heroRun(true));
+    new ResizeObserver(() => { const w = rulerSvg.getBoundingClientRect().width; if (Math.abs(w - rw) > 4) { rw = w; buildRuler(rulerSvg, STEP_CHOICES, () => state.steps, (K) => setState({ steps: K })); } }).observe(rulerSvg);
+    $("hero-replay").addEventListener("click", () => { heroRun(true); hero.u = 0; hero.playing = true; hero.scrubbing = false; });
     const tIn = $("hero-time");
     tIn.addEventListener("input", () => {
       hero.playing = false; hero.scrubbing = true;
@@ -387,7 +406,11 @@
     const update = () => {
       const v = get();
       hand.setAttribute("transform", `translate(${X(v)},${base - 1})`);
-      labels.forEach((t, i) => t.classList.toggle("on", values[i] === v));
+      labels.forEach((t, i) => {
+        const selected = values[i] === v;
+        t.classList.toggle("on", selected);
+        t.style.display = W >= 350 || selected || Number.isInteger(Math.log2(values[i])) ? "" : "none";
+      });
       svg.setAttribute("aria-valuenow", v); svg.setAttribute("aria-valuetext", `${v} step${v > 1 ? "s" : ""}`);
       svg.setAttribute("aria-valuemin", values[0]); svg.setAttribute("aria-valuemax", values[values.length - 1]);
     };
@@ -398,12 +421,13 @@
       if (best !== get()) set(best);
     };
     svg._update = update;
+    svg._pick = pick;
     if (svg._wired) { update(); return; }
     svg._wired = true;
     let drag = false;
-    svg.addEventListener("pointerdown", (e) => { drag = true; svg.setPointerCapture(e.pointerId); pick(e.clientX); });
-    svg.addEventListener("pointermove", (e) => { if (drag) pick(e.clientX); });
-    svg.addEventListener("pointerup", () => { drag = false; });
+    svg.addEventListener("pointerdown", (e) => { drag = true; svg.setPointerCapture(e.pointerId); svg._pick(e.clientX); });
+    svg.addEventListener("pointermove", (e) => { if (drag) svg._pick(e.clientX); });
+    svg.addEventListener("lostpointercapture", () => { drag = false; });
     svg.addEventListener("keydown", (e) => {
       const i = values.indexOf(get());
       if (e.key === "ArrowRight" || e.key === "ArrowUp") { set(values[Math.min(values.length - 1, i + 1)]); e.preventDefault(); }
@@ -438,8 +462,8 @@
   function pairsReadouts() {
     const pm = M(state.dataset).pairs;
     const pct = (v) => (v === 0 ? "0%" : v < 1e-4 ? `${(100 * v).toFixed(4)}%` : v < 0.01 ? `${(100 * v).toFixed(3)}%` : `${(100 * v).toFixed(1)}%`);
-    const line = (k) => `Conflicting pairs of lines: <span class="val">${pct(pm[k].conflicts)}</span>. ` +
-      `Lines that cross somewhere: ${pct(pm[k].crossing_fraction)}.`;
+    const line = (k) => `<span class="val">${pct(pm[k].conflicts)}</span> of line pairs conflict. ` +
+      `${pct(pm[k].crossing_fraction)} cross somewhere in the plane.`;
     $("pairs-read-ind").innerHTML = line("independent");
     $("pairs-read-rf").innerHTML = line("reflow");
   }
@@ -505,7 +529,7 @@
     }
     ctx.globalAlpha = 1;
     // exact path through z, backwards to t = 0 (strong) and forwards to t = 1 (faint)
-    const down = exactPath(probe.z, t, 0.0005, 400), up = t < 0.999 ? exactPath(probe.z, t, 1, -400) : [];
+    const down = exactPath(probe.z, t, 0, 400), up = t < 1 ? exactPath(probe.z, t, 1, 400) : [];
     ctx.strokeStyle = COLOR.fm; ctx.lineWidth = 1.2 * dpr; ctx.globalAlpha = 0.45; ctx.beginPath();
     up.forEach(([x, y], i) => (i ? ctx.lineTo(g.sx(x), g.sy(y)) : ctx.moveTo(g.sx(x), g.sy(y)))); ctx.stroke();
     ctx.globalAlpha = 1; ctx.lineWidth = 2.2 * dpr; ctx.beginPath();
@@ -530,9 +554,9 @@
     const miss = Math.hypot(end[0] - mx, end[1] - my);
     $("probe-time").value = String(Math.round(t * 1000));
     $("probe-time-out").textContent = `t = ${t.toFixed(2)}`;
-    $("probe-text").innerHTML = t > 0.97
-      ? `At <i>t</i> = ${t.toFixed(2)} the point says almost nothing about which cluster it came from. One Euler step from here lands at (${mx.toFixed(2)}, ${my.toFixed(2)}), essentially the mean of the data, where there is no data. The exact path ends <span class="num">${miss.toFixed(2)}</span> away.`
-      : `One Euler step from here lands on the average destination, (${mx.toFixed(2)}, ${my.toFixed(2)}). The exact path ends at (${end[0].toFixed(2)}, ${end[1].toFixed(2)}), <span class="num">${miss.toFixed(2)}</span> away. The fewer clusters remain plausible, the smaller this gap.`;
+    $("probe-text").innerHTML = t === 1
+      ? `At <i>t</i> = 1, all eight clusters are equally likely. One Euler step lands at the center of the ring. Following the field to <i>t</i> = 0 ends <span class="num">${miss.toFixed(2)}</span> units from the center.`
+      : `One Euler step lands at the conditional mean (${mx.toFixed(2)}, ${my.toFixed(2)}). Following the field ends at (${end[0].toFixed(2)}, ${end[1].toFixed(2)}), <span class="num">${miss.toFixed(2)}</span> units away.`;
   }
   function probeFrame() {
     if (probe.playing) {
@@ -554,7 +578,7 @@
     const toWorld = (e) => { const r = cv.getBoundingClientRect(); return [((e.clientX - r.left) / r.width) * 2 * R - R, R - ((e.clientY - r.top) / r.height) * 2 * R]; };
     cv.addEventListener("pointerdown", (e) => { probe.drag = true; probe.playing = false; $("probe-play").textContent = "Follow the exact path"; cv.setPointerCapture(e.pointerId); probe.z = toWorld(e).map((v) => clamp(v, -R, R)); probe.needsDraw = true; });
     cv.addEventListener("pointermove", (e) => { if (probe.drag) { probe.z = toWorld(e).map((v) => clamp(v, -R, R)); probe.needsDraw = true; } });
-    cv.addEventListener("pointerup", () => { probe.drag = false; });
+    cv.addEventListener("lostpointercapture", () => { probe.drag = false; });
     cv.tabIndex = 0;
     cv.addEventListener("keydown", (e) => {
       const d = 0.1, k = { ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, d], ArrowDown: [0, -d] }[e.key];
@@ -616,42 +640,30 @@
     const xmax = 128, X = (v) => ml + ((W - ml - mr - 18) * Math.log2(v)) / Math.log2(xmax);
     const Y = (v) => mt + ((H - mt - mb) * (Math.log10(hi) - Math.log10(v))) / (Math.log10(hi) - Math.log10(lo));
     const grid = el("g", { class: "grid" }, svg), axis = el("g", { class: "axis" }, svg);
-    // floor band
-    el("rect", { class: "floor", x: ml, width: W - ml - mr, y: Y(met.floor), height: H - mb - Y(met.floor) }, svg);
     el("line", { class: "floorline", x1: ml, x2: W - mr, y1: Y(met.floor), y2: Y(met.floor) }, svg);
     const fl = el("text", { class: "lab", x: W - mr - 6, y: Y(met.floor) + 15, "text-anchor": "end" }, svg);
-    fl.textContent = `sampling floor ${fmt(met.floor)}`;
+    fl.textContent = `real vs. real ${fmt(met.floor)}`;
     for (const v of logTicks(lo, hi)) {
       el("line", { x1: ml, x2: W - mr, y1: Y(v), y2: Y(v) }, grid);
       const t = el("text", { x: ml - 8, y: Y(v) + 4, "text-anchor": "end" }, axis); t.textContent = tickLabel(v);
     }
     for (let v = 1; v <= xmax; v *= 2) {
       el("line", { x1: X(v), x2: X(v), y1: mt, y2: H - mb }, grid);
-      const t = el("text", { x: X(v), y: H - mb + 18, "text-anchor": "middle" }, axis); t.textContent = v;
+      if (!narrow || [1, 4, 16, 64, xmax].includes(v)) {
+        const t = el("text", { x: X(v), y: H - mb + 18, "text-anchor": "middle" }, axis); t.textContent = v;
+      }
     }
     el("line", { x1: ml, x2: W - mr, y1: H - mb, y2: H - mb }, axis);
     const xt = el("text", { class: "title", x: (ml + W - mr) / 2, y: H - 10, "text-anchor": "middle" }, svg);
-    xt.textContent = solver === "euler" ? "network evaluations (= Euler steps)" : "network evaluations (2 per Heun step)";
-    if (narrow) for (const tx of axis.querySelectorAll("text")) if (+tx.textContent === 2 || +tx.textContent === 8 || +tx.textContent === 32) tx.remove();
+    xt.textContent = solver === "euler" ? "velocity evaluations (1 per Euler step)" : "velocity evaluations (2 per Heun step)";
     const yt = el("text", { class: "title", x: 14, y: (mt + H - mb) / 2, transform: `rotate(-90 14 ${(mt + H - mb) / 2})`, "text-anchor": "middle" }, svg);
     yt.textContent = "sample error (sliced Wasserstein)";
-    const series = {};
     for (const k of keys) {
       if (stepsHidden.has(k)) continue;
       const pts = Ks.map((K, i) => [X(xs[i]), Y(met.models[k][solver][String(K)])]);
       const p = el("path", { class: "series", d: "M" + pts.map((q) => q.join(",")).join("L"), stroke: COLOR[k] }, svg);
       if (k === "exact") p.setAttribute("stroke-dasharray", "6 5");
-      series[k] = p;
-      for (let i = 0; i < pts.length; i++) {
-        const c = el("circle", { class: "dot", cx: pts[i][0], cy: pts[i][1], r: 4, fill: COLOR[k] }, svg);
-        c.style.cursor = solver === "euler" ? "pointer" : "default";
-        c.addEventListener("click", () => {
-          if (solver !== "euler") return;
-          const K = Ks[i];
-          if (STEP_CHOICES.includes(K)) { setState({ steps: K }); flash(`Figure 1 now uses ${K} step${K > 1 ? "s" : ""}.`); }
-          else flash(`Figure 1 offers 1, 2, 3, 4, 6, 8, 16, 32, 64 or 128 steps.`);
-        });
-      }
+      for (const [cx, cy] of pts) el("circle", { class: "dot", cx, cy, r: 4, fill: COLOR[k] }, svg);
     }
     // direct labels at the one-step end, only where they do not collide
     const placed = [];
@@ -665,24 +677,29 @@
     const cross = el("line", { class: "cross", y1: mt, y2: H - mb, opacity: 0 }, svg);
     const hit = el("rect", { x: ml, y: mt, width: W - ml - mr, height: H - mt - mb, fill: "transparent" }, svg);
     const tip = $("steps-tip");
-    const show = (clientX) => {
+    const nearestStep = (clientX) => {
       const r = svg.getBoundingClientRect(), x = ((clientX - r.left) / r.width) * W;
       let bi = 0, bd = Infinity; xs.forEach((v, i) => { const d = Math.abs(X(v) - x); if (d < bd) { bd = d; bi = i; } });
+      return bi;
+    };
+    const show = (clientX) => {
+      const r = svg.getBoundingClientRect(), bi = nearestStep(clientX);
       cross.setAttribute("x1", X(xs[bi])); cross.setAttribute("x2", X(xs[bi])); cross.setAttribute("opacity", 1);
       const rows = keys.filter((k) => !stepsHidden.has(k)).map((k) => ({ k, v: met.models[k][solver][String(Ks[bi])] })).sort((a, b) => a.v - b.v);
       tip.innerHTML = `<b>${xs[bi]} evaluation${xs[bi] > 1 ? "s" : ""}</b> (${Ks[bi]} ${solver === "euler" ? "Euler" : "Heun"} step${Ks[bi] > 1 ? "s" : ""})` +
         rows.map(({ k, v }) => `<div class="r"><span><span class="key${k === "exact" ? " dash" : ""}" style="${k === "exact" ? "" : `background:${COLOR[k]}`}"></span>${NAME[k]}</span><span>${fmt(v)}</span></div>`).join("") +
-        `<div class="r"><span>Sampling floor</span><span>${fmt(met.floor)}</span></div>`;
+        `<div class="r"><span>Real vs. real</span><span>${fmt(met.floor)}</span></div>`;
       const px = (X(xs[bi]) / W) * r.width, wrap = svg.parentElement.getBoundingClientRect();
       tip.style.left = `${Math.min(px + 14, wrap.width - tip.offsetWidth - 4)}px`; tip.style.top = `12px`; tip.style.opacity = 1;
     };
     hit.addEventListener("pointermove", (e) => show(e.clientX));
     hit.addEventListener("pointerleave", () => { tip.style.opacity = 0; cross.setAttribute("opacity", 0); });
     hit.addEventListener("click", (e) => {
-      const r = svg.getBoundingClientRect(), x = ((e.clientX - r.left) / r.width) * W;
-      let bi = 0, bd = Infinity; xs.forEach((v, i) => { const d = Math.abs(X(v) - x); if (d < bd) { bd = d; bi = i; } });
-      if (solver === "euler" && STEP_CHOICES.includes(Ks[bi])) { setState({ steps: Ks[bi] }); flash(`Figure 1 now uses ${Ks[bi]} step${Ks[bi] > 1 ? "s" : ""}.`); }
+      const K = Ks[nearestStep(e.clientX)];
+      setState({ steps: K });
+      flash(`Figure 1 now uses ${K} Euler step${K > 1 ? "s" : ""}.`);
     });
+    hit.style.cursor = "pointer";
     svg.after(tip);
     stepsTable(keys, Ks, xs, solver, met);
     geomTable();
@@ -703,7 +720,7 @@
     const ds = state.dataset, met = M(ds), keys = [...MODELS, ...(met.models.exact ? ["exact"] : [])];
     const evals = DATA.config.n_pairs * DATA.config.pair_rk4_steps * 4;
     const extra = { fm: "none", rf2: `${(evals / 1e6).toFixed(0)}M evaluations`, rf3: `${(2 * evals / 1e6).toFixed(0)}M evaluations`, ot: "an assignment per batch", exact: "closed form" };
-    let h = `<table><caption>${DATA.datasets[ds].label}</caption><thead><tr><th>Model</th><th>Extra length</th><th>Straightness</th><th>Error, 1 step</th><th>Error, 4 steps</th><th>Error, 128 steps</th><th>Training time</th><th>Extra work before training</th></tr></thead><tbody>`;
+    let h = `<table><caption>${DATA.datasets[ds].label} · Euler sampler</caption><thead><tr><th>Model</th><th>Extra length</th><th>Straightness</th><th>Error, 1 step</th><th>Error, 4 steps</th><th>Error, 128 steps</th><th>Training time (this round)</th><th>Pairing work</th></tr></thead><tbody>`;
     for (const k of keys) {
       const m = met.models[k];
       h += `<tr><td><span class="key${k === "exact" ? " dash" : ""}" style="${k === "exact" ? "" : `background:${COLOR[k]}`};margin-right:0.5rem"></span>${NAME[k]}</td>` +
@@ -741,8 +758,9 @@
       el("line", { x1: ml, x2: W - mr, y1: Y(v), y2: Y(v) }, grid);
       const t = el("text", { x: ml - 8, y: Y(v) + 4, "text-anchor": "end" }, axis); t.textContent = tickLabel(v);
     }
-    for (let s = 0; s <= smax; s += 1000) {
-      const t = el("text", { x: X(s), y: H - mb + 18, "text-anchor": "middle" }, axis); t.textContent = s.toLocaleString("en-US");
+    for (let s = 0; s <= smax; s += narrow ? 2000 : 1000) {
+      const anchor = narrow && s === smax ? "end" : "middle";
+      const t = el("text", { x: X(s), y: H - mb + 18, "text-anchor": anchor }, axis); t.textContent = s.toLocaleString("en-US");
     }
     el("line", { x1: ml, x2: W - mr, y1: H - mb, y2: H - mb }, axis);
     const xt = el("text", { class: "title", x: (ml + W - mr) / 2, y: H - 10, "text-anchor": "middle" }, svg); xt.textContent = "training step";
@@ -752,7 +770,7 @@
       const y = Y(met.irreducible_loss);
       el("line", { x1: ml, x2: W - mr, y1: y, y2: y, stroke: INK.ink, "stroke-width": 1.3, "stroke-dasharray": "6 5" }, svg);
       const t = el("text", { class: "lab", x: ml + 10, y: y + 17 }, svg);
-      t.textContent = narrow ? `lowest possible: ${met.irreducible_loss.toFixed(2)}` : `lowest loss any network can reach with random pairs: ${met.irreducible_loss.toFixed(2)}`;
+      t.textContent = `estimated minimum for random pairs ≈ ${met.irreducible_loss.toFixed(2)}`;
     }
     for (const k of MODELS) {
       if (lossHidden.has(k)) continue;
@@ -799,7 +817,7 @@
       let st;
       do { st = run.tick(150); self.postMessage(st); } while (!st.done);
     };`;
-  const drawS = { points: [], fm: null, rf: null, K: 1, running: false, stale: false, noise: null, cache: {} };
+  const drawS = { points: [], fm: null, rf: null, K: 1, running: false, noise: null, cache: {} };
   const DRAW_OPTS = { fmSteps: 3200, rfSteps: 1800, width: 64, batch: 128, seed: 3 };
   function smileyPoints() {
     const r = FlowEngine.mulberry32(11), pts = [];
@@ -815,8 +833,11 @@
     const spr = dotSprite(INK.ink2, 2.4 * dpr), hd = spr.width / 2, P = drawS.points;
     for (let i = 0; i < P.length; i += 2) ctx.drawImage(spr, g.sx(P[i]) - hd, g.sy(P[i + 1]) - hd);
     const n = P.length / 2;
-    $("draw-read-in").innerHTML = n ? `<span class="val">${n.toLocaleString("en-US")}</span> points. Drag in the panel to add more.` : "Drag in the panel to draw points.";
+    $("draw-read-in").innerHTML = n ? `<span class="val">${n.toLocaleString("en-US")}</span> points. ` +
+      (drawS.running ? "Training on this drawing." : n < 20 ? "Add at least 20 points to train." : "Drag to add points.") : "Drag to draw at least 20 points.";
     $("draw-train").disabled = drawS.running || n < 20;
+    $("draw-clear").disabled = $("draw-smile").disabled = drawS.running;
+    $("draw-in").setAttribute("aria-disabled", String(drawS.running));
   }
   function sampleDataPoints(n, seed) {
     const r = FlowEngine.mulberry32(seed), P = drawS.points, N = P.length / 2, out = new Float32Array(2 * n);
@@ -843,7 +864,7 @@
     const spr = dotSprite(col, 2.9 * dpr), hd = spr.width / 2, end = path.subarray(K * N2);
     for (let p = 0; p < n; p++) ctx.drawImage(spr, g.sx(end[2 * p]) - hd, g.sy(end[2 * p + 1]) - hd);
     const err = FlowEngine.slicedW1(end, sampleDataPoints(n, 21), n), floor = FlowEngine.slicedW1(sampleDataPoints(n, 22), sampleDataPoints(n, 23), n);
-    $(`draw-read-${which}`).innerHTML = `Sample error <span class="val">${fmt(err)}</span> after ${K} step${K > 1 ? "s" : ""} (floor ${fmt(floor)})` + (drawS.stale ? ". Trained on an earlier drawing." : "");
+    $(`draw-read-${which}`).innerHTML = `Sample error <span class="val">${fmt(err)}</span> after ${K} step${K > 1 ? "s" : ""}. Real vs. real: ${fmt(floor)}.`;
   }
   function redrawResults() { drawResult("fm"); drawResult("rf"); }
   function trainerFromWeights(w) { const tr = new FlowEngine.Trainer({ width: DRAW_OPTS.width }); tr.importArrays(w); return tr.toMLP(); }
@@ -855,21 +876,30 @@
       `${label}${st.phase === "fm" || st.phase === "rf" ? `, step ${st.step.toLocaleString("en-US")} of ${st.total.toLocaleString("en-US")}, loss ${st.loss.toFixed(3)}` : ""}`;
     if (st.fmWeights) { drawS.fm = trainerFromWeights(st.fmWeights); drawS.cache = {}; drawResult("fm"); }
     if (st.rfWeights) { drawS.rf = trainerFromWeights(st.rfWeights); drawS.cache = {}; drawResult("rf"); }
-    if (st.done) { drawS.running = false; $("draw-train").disabled = false; $("draw-train").textContent = "Train again"; }
+    if (st.done) { drawS.running = false; drawInput(); $("draw-train").textContent = "Train again"; }
   }
   function startTraining() {
     if (drawS.running || drawS.points.length < 40) return;
-    drawS.running = true; drawS.stale = false; drawS.fm = drawS.rf = null; drawS.cache = {};
-    $("draw-train").disabled = true; redrawResults();
+    drawS.running = true; drawS.fm = drawS.rf = null; drawS.cache = {};
+    drawInput(); redrawResults();
+    $("draw-bar").style.width = "0%"; $("draw-status").textContent = "Training flow matching…";
     $("draw-read-fm").textContent = "Training…"; $("draw-read-rf").textContent = "Waiting for flow matching…";
     const pts = Float32Array.from(drawS.points);
     try {
       const src = $("engine-src").textContent + "\n" + DRAW_WORKER;
-      const w = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
-      let heard = false;
-      w.onmessage = (e) => { heard = true; onProgress(e.data); if (e.data.done) w.terminate(); };
+      const url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+      let w;
+      try { w = new Worker(url); } finally { URL.revokeObjectURL(url); }
+      const fallback = () => {
+        clearTimeout(timer);
+        w.onmessage = w.onerror = null;
+        w.terminate();
+        runDrawOnMain(pts);
+      };
+      const timer = setTimeout(fallback, 3000);
+      w.onerror = (e) => { e.preventDefault(); fallback(); };
+      w.onmessage = (e) => { clearTimeout(timer); onProgress(e.data); if (e.data.done) w.terminate(); };
       w.postMessage({ points: pts, opts: DRAW_OPTS });
-      setTimeout(() => { if (!heard) { w.terminate(); runDrawOnMain(pts); } }, 3000);
     } catch (err) { runDrawOnMain(pts); }
   }
   function runDrawOnMain(pts) {
@@ -880,21 +910,27 @@
   function setupDraw() {
     drawS.points = smileyPoints(); drawS.noise = FlowEngine.gaussianNoise(700, 5);
     const cv = $("draw-in");
+    const clearFit = () => {
+      drawS.fm = drawS.rf = null; drawS.cache = {};
+      $("draw-read-fm").textContent = $("draw-read-rf").textContent = "Not trained yet.";
+      $("draw-train").textContent = "Train"; $("draw-bar").style.width = "0%";
+      $("draw-status").textContent = drawS.points.length >= 40 ? "Ready to train on your data." : "Draw at least 20 points or choose Smiley.";
+    };
     const add = (e) => {
       const r = cv.getBoundingClientRect(), x = ((e.clientX - r.left) / r.width) * 2 * R - R, y = R - ((e.clientY - r.top) / r.height) * 2 * R;
       for (let i = 0; i < 4; i++) {
         const a = Math.random() * 2 * Math.PI, d = 0.12 * Math.sqrt(Math.random());
         drawS.points.push(clamp(x + d * Math.cos(a), -3, 3), clamp(y + d * Math.sin(a), -3, 3));
       }
-      if (drawS.fm) drawS.stale = true;
+      clearFit();
       drawInput();
     };
     let down = false;
-    cv.addEventListener("pointerdown", (e) => { down = true; cv.setPointerCapture(e.pointerId); add(e); });
-    cv.addEventListener("pointermove", (e) => { if (down) add(e); });
-    cv.addEventListener("pointerup", () => { down = false; if (drawS.fm) redrawResults(); });
-    $("draw-clear").addEventListener("click", () => { drawS.points = []; if (drawS.fm) drawS.stale = true; drawInput(); redrawResults(); });
-    $("draw-smile").addEventListener("click", () => { drawS.points = smileyPoints(); if (drawS.fm) drawS.stale = true; drawInput(); redrawResults(); });
+    cv.addEventListener("pointerdown", (e) => { if (drawS.running) return; down = true; cv.setPointerCapture(e.pointerId); add(e); redrawResults(); });
+    cv.addEventListener("pointermove", (e) => { if (down && !drawS.running) add(e); });
+    cv.addEventListener("lostpointercapture", () => { down = false; redrawResults(); });
+    $("draw-clear").addEventListener("click", () => { drawS.points = []; clearFit(); drawInput(); redrawResults(); });
+    $("draw-smile").addEventListener("click", () => { drawS.points = smileyPoints(); clearFit(); drawInput(); redrawResults(); });
     $("draw-train").addEventListener("click", startTraining);
     for (const b of $("draw-steps").children) b.addEventListener("click", () => {
       drawS.K = +b.dataset.v;

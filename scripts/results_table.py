@@ -1,7 +1,7 @@
 """Print the README results table from results/*.json."""
 import json
 
-rows = ["| Dataset | Sampling floor | Flow matching, 1 step | Reflow, 1 step | Reflow twice, 1 step | Minibatch OT, 1 step | Flow matching, 128 steps | Extra path length, flow matching → reflow |",
+rows = ["| Dataset | Two real samples | Flow matching, 1 step | Reflow, 1 step | Reflow twice, 1 step | Minibatch OT, 1 step | Flow matching, 128 steps | Extra path length, flow matching → reflow |",
         "|---|---:|---:|---:|---:|---:|---:|---:|"]
 for d in ["eight", "moons", "checker", "spiral", "rings"]:
     r = json.load(open(f"results/{d}.json")); m = r["models"]
