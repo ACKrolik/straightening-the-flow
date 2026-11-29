@@ -111,8 +111,17 @@ strong { font-weight: 700; }
 
 /* ---------- figures ---------- */
 #fig-hero { margin-top: 1rem; }
-#fig-hero .panels { max-width: 50rem; }
-#fig-hero .controls, #fig-hero .scrub, #fig-hero figcaption { max-width: 50rem; }
+.hero-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.4rem; }
+.hero-side { display: flex; flex-direction: column; gap: 1.15rem; }
+.hero-side .scrub { grid-template-columns: 1fr auto; }
+.hero-side .ruler { width: 100%; }
+.hero-side .btn { align-self: flex-start; }
+.side-note { font-size: 0.8rem; line-height: 1.5; color: var(--ink-3); margin: 0; }
+@media (min-width: 1100px) {
+  .hero-grid { grid-template-columns: minmax(0, 50rem) minmax(13rem, 15.5rem); gap: 2.4rem; align-items: start; }
+  .hero-side { padding-top: 2.05rem; }
+}
+@media (max-width: 1099px) { .hero-side { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1.2rem 2rem; } }
 figure.wide { clear: both; }
 figure { margin: 2.2rem 0 2.6rem; }
 .wide { max-width: var(--wide); }
@@ -183,6 +192,7 @@ figcaption b { color: var(--ink); }
   transition: border-color 120ms ease, color 120ms ease;
 }
 .swatch canvas { width: 46px; height: 46px; display: block; }
+.swatch { width: 4.1rem; }
 .swatch:hover { border-color: var(--hair); color: var(--ink); }
 .swatch[aria-pressed="true"] { border-color: var(--ink); color: var(--ink); font-weight: 700; }
 
@@ -260,7 +270,7 @@ input[type="range"] { width: 100%; accent-color: var(--ink); }
 table { border-collapse: collapse; font-size: 0.84rem; width: 100%; }
 caption { text-align: left; font-size: 0.84rem; color: var(--ink-2); padding-bottom: 0.6rem; }
 th, td { text-align: right; padding: 0.42rem 0.7rem; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
-th:first-child, td:first-child { text-align: left; }
+th:first-child, td:first-child, th:last-child, td:last-child { text-align: left; }
 thead th { font-weight: 700; color: var(--ink-2); border-bottom: 1px solid var(--hair); vertical-align: bottom; }
 tbody tr:last-child td { border-bottom: 0; }
 .table-scroll { overflow-x: auto; }

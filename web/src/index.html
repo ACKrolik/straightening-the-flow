@@ -19,25 +19,28 @@
 </header>
 
 <figure class="wide" id="fig-hero">
-  <div class="panels">
-    <div class="panel">
-      <div class="panel-head"><span class="name"><span class="key" style="background:var(--fm)"></span>Flow matching</span><span class="status" id="hero-status-fm"></span></div>
-      <canvas id="hero-fm" role="img" aria-label="Samples from the flow-matching model moving from noise to data"></canvas>
-      <div class="readout" id="hero-read-fm"></div>
+  <div class="hero-grid">
+    <div class="panels">
+      <div class="panel">
+        <div class="panel-head"><span class="name"><span class="key" style="background:var(--fm)"></span>Flow matching</span><span class="status" id="hero-status-fm"></span></div>
+        <canvas id="hero-fm" role="img" aria-label="Samples from the flow-matching model moving from noise to data"></canvas>
+        <div class="readout" id="hero-read-fm"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><span class="name"><span class="key" style="background:var(--rf)"></span>After one round of reflow</span><span class="status" id="hero-status-rf2"></span></div>
+        <canvas id="hero-rf2" role="img" aria-label="Samples from the reflowed model moving from noise to data"></canvas>
+        <div class="readout" id="hero-read-rf2"></div>
+      </div>
     </div>
-    <div class="panel">
-      <div class="panel-head"><span class="name"><span class="key" style="background:var(--rf)"></span>After one round of reflow</span><span class="status" id="hero-status-rf2"></span></div>
-      <canvas id="hero-rf2" role="img" aria-label="Samples from the reflowed model moving from noise to data"></canvas>
-      <div class="readout" id="hero-read-rf2"></div>
+    <div class="hero-side">
+      <div class="control"><span class="label" id="lab-hero-steps">Euler steps from noise to data</span><svg class="ruler" id="hero-steps" role="slider" tabindex="0" aria-labelledby="lab-hero-steps"></svg></div>
+      <div class="control"><span class="label" id="lab-hero-data">Data</span><div class="swatches" id="hero-data" role="group" aria-labelledby="lab-hero-data"></div></div>
+      <div class="control"><label class="label" for="hero-time">Scrub from noise (<i>t</i> = 1) to data (<i>t</i> = 0)</label><div class="scrub"><input type="range" id="hero-time" min="0" max="1000" value="1000"><output id="hero-time-out" for="hero-time"></output></div></div>
+      <div class="control"><button class="btn" id="hero-replay" type="button">Replay</button></div>
+      <p class="side-note" id="hero-floor"></p>
     </div>
   </div>
-  <div class="controls">
-    <div class="control"><span class="label" id="lab-hero-data">Data</span><div class="swatches" id="hero-data" role="group" aria-labelledby="lab-hero-data"></div></div>
-    <div class="control"><span class="label" id="lab-hero-steps">Euler steps from noise to data</span><svg class="ruler" id="hero-steps" role="slider" tabindex="0" aria-labelledby="lab-hero-steps"></svg></div>
-    <div class="control"><button class="btn" id="hero-replay" type="button">Replay</button></div>
-  </div>
-  <div class="scrub" style="max-width:34rem;margin-top:1rem"><label for="hero-time">Scrub time</label><input type="range" id="hero-time" min="0" max="1000" value="1000"><output id="hero-time-out" for="hero-time"></output></div>
-  <figcaption><b>Figure 1.</b> Both panels start from the same 900 draws of Gaussian noise and follow their model's velocity field from noise (<i>t</i> = 1) to data (<i>t</i> = 0) with the chosen number of Euler steps. Faint gray dots show real data; colored lines show each sample's path. The two networks have identical architecture. The one on the right was retrained, once, on input–output pairs produced by the one on the left. Errors are sliced Wasserstein distances to held-out data, measured on 5,000 samples (defined under Methods).</figcaption>
+  <figcaption><b>Figure 1.</b> Both panels start from the same 900 draws of Gaussian noise and follow their model's velocity field from noise to data with the chosen number of Euler steps. Faint gray dots are real data; colored lines are each sample's path. The two networks have identical architecture. The one on the right was retrained, once, on input–output pairs produced by the one on the left. Errors are sliced Wasserstein distances to held-out data, measured on 5,000 samples (see Methods).</figcaption>
 </figure>
 
 <div class="prose">
@@ -52,6 +55,8 @@
 
 <h2>What flow matching is trained on</h2>
 
+<span class="note">This is the "rectified flow" form of flow matching (Liu et al., 2022), the same objective Stable Diffusion 3 uses (Esser et al., 2024). Other interpolants change the details, not the argument.</span>
+
 <p>Draw a data point $x$ and a noise sample $\varepsilon \sim \mathcal N(0, I)$ independently, pick a time $t$ uniformly in $[0, 1]$, and put a point on the straight line between them:</p>
 
 <div class="eq">$$z_t = (1 - t)\,x + t\,\varepsilon .$$<span class="eqno">(1)</span></div>
@@ -61,8 +66,6 @@
 <div class="eq">$$\mathcal L(\theta) = \mathbb E_{x,\,\varepsilon,\,t}\,\big\lVert v_\theta(z_t, t) - (\varepsilon - x) \big\rVert^2 .$$<span class="eqno">(2)</span></div>
 
 <p>Sampling runs the lines backwards. Start at pure noise at $t = 1$ and repeatedly step against the predicted direction, $z \leftarrow z - h\,v_\theta(z, t)$, until $t = 0$. With $K$ equal steps, $h = 1/K$.</p>
-
-<span class="note">This is the "rectified flow" form of flow matching (Liu et al., 2022), the same objective Stable Diffusion 3 uses (Esser et al., 2024). Other interpolants change the details, not the argument.</span>
 
 <p>Each training example is a straight line from a data point to a noise sample, and the training set is all of those lines at once. Figure 2 shows 400 of them for each way of pairing: independent random pairs on the left, and the pairs reflow trains on, on the right. Press play to move every point along its line at the same time, which is how the network sees them: one snapshot per value of $t$.</p>
 

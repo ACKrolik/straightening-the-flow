@@ -74,17 +74,25 @@ const FlowEngine = (() => {
         }
       }
       for (const { W, b } of this.hidden) {
-        for (let p = 0; p < P; p++) {
+        // four particles at a time, so each weight is loaded once per four dot products
+        let p = 0;
+        for (; p + 3 < P; p += 4) {
+          const q0 = p * H, q1 = q0 + H, q2 = q1 + H, q3 = q2 + H;
+          for (let o = 0; o < H; o++) {
+            const r = o * H; let s0 = b[o], s1 = s0, s2 = s0, s3 = s0;
+            for (let k = 0; k < H; k++) {
+              const w = W[r + k];
+              s0 += w * A[q0 + k]; s1 += w * A[q1 + k]; s2 += w * A[q2 + k]; s3 += w * A[q3 + k];
+            }
+            B[q0 + o] = s0 / (1 + Math.exp(-s0)); B[q1 + o] = s1 / (1 + Math.exp(-s1));
+            B[q2 + o] = s2 / (1 + Math.exp(-s2)); B[q3 + o] = s3 / (1 + Math.exp(-s3));
+          }
+        }
+        for (; p < P; p++) {
           const base = p * H;
           for (let o = 0; o < H; o++) {
-            const r = o * H; let s0 = b[o], s1 = 0, s2 = 0, s3 = 0;
-            for (let k = 0; k < H; k += 4) {
-              s0 += W[r + k] * A[base + k];
-              s1 += W[r + k + 1] * A[base + k + 1];
-              s2 += W[r + k + 2] * A[base + k + 2];
-              s3 += W[r + k + 3] * A[base + k + 3];
-            }
-            const s = s0 + s1 + s2 + s3;
+            const r = o * H; let s = b[o];
+            for (let k = 0; k < H; k++) s += W[r + k] * A[base + k];
             B[base + o] = s / (1 + Math.exp(-s));
           }
         }

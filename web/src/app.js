@@ -12,6 +12,7 @@
                 noise: tok("--noise"), data: tok("--data"), surface: tok("--surface"), hair: tok("--hair") };
   const NAME = { fm: "Flow matching", rf2: "Reflow, once", rf3: "Reflow, twice", ot: "Minibatch OT pairs", exact: "Exact velocity" };
   const MODELS = ["fm", "rf2", "rf3", "ot"];
+  const SHORT = { eight: "Gaussians", moons: "Moons", checker: "Checkers", spiral: "Spiral", rings: "Rings" };
   const STEP_CHOICES = [1, 2, 3, 4, 6, 8, 16, 32, 64, 128];
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const $ = (id) => document.getElementById(id);
@@ -57,6 +58,17 @@
     }
     ctx.stroke();
   }
+  const sprites = new Map();
+  function dotSprite(color, diameter) {
+    const key = `${color}|${diameter.toFixed(2)}`;
+    let c = sprites.get(key);
+    if (!c) {
+      const s = Math.ceil(diameter) + 2; c = document.createElement("canvas"); c.width = c.height = s;
+      const x = c.getContext("2d"); x.fillStyle = color; x.beginPath(); x.arc(s / 2, s / 2, diameter / 2, 0, 6.2832); x.fill();
+      sprites.set(key, c);
+    }
+    return c;
+  }
   const dataCache = new Map(); // offscreen renderings of the reference data
   function drawData(g, ds, alpha = 1) {
     const key = `${ds}|${g.w}`;
@@ -87,7 +99,7 @@
         const [x, y] = pts[i];
         c.fillRect(((x + 3) / 6) * 92 - 1, ((3 - y) / 6) * 92 - 1, 2, 2);
       }
-      const span = document.createElement("span"); span.textContent = DATA.datasets[ds].label;
+      const span = document.createElement("span"); span.textContent = SHORT[ds] || DATA.datasets[ds].label;
       b.append(cv, span);
       b.addEventListener("click", () => setState({ dataset: ds }));
       container.appendChild(b);
@@ -104,6 +116,7 @@
     const models = {};
     self.onmessage = (e) => {
       const m = e.data;
+      if (m.type === "ping") { self.postMessage({ pong: true }); return; }
       if (m.type === "load") { models[m.key] = new FlowEngine.MLP(m.spec); return; }
       const f = models[m.key], P = m.P, K = m.K, rows = K + 1, n = 2 * P;
       const Z0 = FlowEngine.gaussianNoise(P, m.seed), path = new Float32Array(rows * n);
@@ -131,52 +144,112 @@
       const part = path.slice(sent * n);
       self.postMessage({ id: m.id, from: sent, to: rows, data: part, done: true }, [part.buffer]);
     };`;
-  const workers = [];
+  // Each worker runs one job at a time from its own queue, so the paths on screen can jump
+  // ahead of background prefetching, and queued work that is no longer wanted is dropped.
+  const slots = [];
   const jobs = new Map(), byId = new Map();
   let jobSeq = 0;
   try {
     const src = $("engine-src").textContent + "\n" + WORKER_BODY;
     const url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
     for (let i = 0; i < 2; i++) {
-      const w = new Worker(url); w.loaded = new Set(); w.busy = 0;
-      w.onmessage = (e) => {
-        const d = e.data, job = byId.get(d.id);
+      const slot = { w: new Worker(url), queue: [], current: null, loaded: new Set() };
+      slot.w.onmessage = (e) => {
+        const d = e.data;
+        if (d.pong) { slot.alive = true; return; }
+        const job = byId.get(d.id);
         if (!job) return;
         job.path.set(d.data, d.from * job.n);
         job.ready = d.to;
-        if (d.done) { job.done = true; w.busy--; byId.delete(d.id); }
+        if (d.done) { job.done = true; byId.delete(d.id); slot.current = null; pump(slot); }
         job.subs.forEach((f) => f(job));
       };
-      workers.push(w);
+      slots.push(slot);
     }
+    slots.forEach((s) => s.w.postMessage({ type: "ping" }));
+    setTimeout(() => {
+      if (slots.every((s) => s.alive)) return;
+      console.warn("Background workers did not start; computing on the main thread instead.");
+      const pending = [];
+      for (const s of slots) { if (s.current) pending.push(s.current); pending.push(...s.queue); try { s.w.terminate(); } catch (e) {} }
+      slots.length = 0; byId.clear();
+      for (const job of pending) runOnMain(job);
+    }, 2500);
   } catch (err) {
     console.warn("Workers unavailable; computing on the main thread.", err);
+  }
+  // Fallback: integrate on the main thread a few steps per frame so the page stays responsive.
+  const mainQueue = [];
+  let mainScheduled = false;
+  function runOnMain(job) { mainQueue.push(job); if (!mainScheduled) { mainScheduled = true; requestAnimationFrame(mainTick); } }
+  function mainTick() {
+    mainScheduled = false;
+    const job = mainQueue[0];
+    if (!job) return;
+    if (!job.state) {
+      job.state = { f: mainModel(job.key), z: FlowEngine.gaussianNoise(job.P, job.seed), v: new Float32Array(job.n), v1: new Float32Array(job.n), zp: new Float32Array(job.n), i: 0 };
+      job.path.set(job.state.z, 0); job.ready = 1;
+    }
+    const S = job.state, h = 1 / job.K, t0 = performance.now();
+    while (S.i < job.K && performance.now() - t0 < 10) {
+      const t = 1 - S.i * h;
+      S.f.velocity(S.z, job.P, t, S.v);
+      if (job.solver === "heun") {
+        for (let j = 0; j < job.n; j++) S.zp[j] = S.z[j] - h * S.v[j];
+        S.f.velocity(S.zp, job.P, t - h, S.v1);
+        for (let j = 0; j < job.n; j++) S.z[j] -= 0.5 * h * (S.v[j] + S.v1[j]);
+      } else for (let j = 0; j < job.n; j++) S.z[j] -= h * S.v[j];
+      S.i++; job.path.set(S.z, S.i * job.n); job.ready = S.i + 1;
+    }
+    if (S.i >= job.K) { job.done = true; job.state = null; mainQueue.shift(); }
+    if (mainQueue.length && !mainScheduled) { mainScheduled = true; requestAnimationFrame(mainTick); }
+  }
+  function pump(slot) {
+    if (slot.current || !slot.queue.length) return;
+    const job = slot.queue.shift(); slot.current = job;
+    if (!slot.loaded.has(job.key)) {
+      const [ds, m] = job.key.split("/");
+      slot.w.postMessage({ type: "load", key: job.key, spec: DATA.datasets[ds].models[m] }); slot.loaded.add(job.key);
+    }
+    byId.set(job.id, job);
+    slot.w.postMessage({ type: "path", id: job.id, key: job.key, K: job.K, P: job.P, seed: job.seed, solver: job.solver });
   }
   const mainModels = new Map();
   function mainModel(key) {
     if (!mainModels.has(key)) { const [ds, m] = key.split("/"); mainModels.set(key, new FlowEngine.MLP(DATA.datasets[ds].models[m])); }
     return mainModels.get(key);
   }
-  // A path job: positions of P particles after each of K steps.
-  function requestPath(ds, model, K, { P = 900, seed = 7, solver = "euler", lane = 0 } = {}) {
+  // Positions of P particles after each of K steps. Urgent jobs go to the front of the queue and
+  // evict queued (not yet started) background jobs.
+  function requestPath(ds, model, K, { P = 900, seed = 7, solver = "euler", lane = 0, urgent = true } = {}) {
     const key = `${ds}/${model}`, ck = `${key}|${K}|${solver}|${P}|${seed}`;
-    if (jobs.has(ck)) return jobs.get(ck);
+    const existing = jobs.get(ck);
+    if (existing) {
+      if (urgent && !existing.done && slots.length) {  // promote a queued job
+        const slot = slots[lane % slots.length], i = slot.queue.indexOf(existing);
+        if (i > 0) { slot.queue.splice(i, 1); slot.queue.unshift(existing); }
+      }
+      return existing;
+    }
     const n = 2 * P;
-    const job = { id: ++jobSeq, key, K, P, n, rows: K + 1, path: new Float32Array((K + 1) * n), ready: 0, done: false, subs: new Set() };
+    const job = { id: ++jobSeq, ck, key, K, P, n, seed, solver, urgent, rows: K + 1, path: new Float32Array((K + 1) * n), ready: 0, done: false, subs: new Set() };
     jobs.set(ck, job);
-    if (workers.length) {
-      const w = workers[lane % workers.length];
-      if (!w.loaded.has(key)) { w.postMessage({ type: "load", key, spec: DATA.datasets[ds].models[model] }); w.loaded.add(key); }
-      byId.set(job.id, job); w.busy++;
-      w.postMessage({ type: "path", id: job.id, key, K, P, seed, solver });
+    if (slots.length) {
+      const slot = slots[lane % slots.length];
+      if (urgent) {
+        for (const q of slot.queue) jobs.delete(q.ck); // drop stale queued work; it is re-requested if needed
+        slot.queue = [job];
+      } else slot.queue.push(job);
+      pump(slot);
     } else {
-      const f = mainModel(key), Z0 = FlowEngine.gaussianNoise(P, seed);
-      job.path = solver === "heun" ? FlowEngine.heunPath(f, Z0, P, K) : FlowEngine.eulerPath(f, Z0, P, K);
-      job.ready = job.rows; job.done = true;
+      if (urgent) {  // drop queued background jobs that have not started
+        for (let i = mainQueue.length - 1; i >= 0; i--) if (!mainQueue[i].urgent && !mainQueue[i].state) { jobs.delete(mainQueue[i].ck); mainQueue.splice(i, 1); }
+      }
+      runOnMain(job);
     }
     return job;
   }
-  const workersIdle = () => workers.every((w) => w.busy === 0);
+  const workersIdle = () => slots.every((s) => !s.current && !s.queue.length) && mainQueue.length === 0;
 
   // ---------------------------------------------------------------- metrics helpers
   const M = (ds) => DATA.metrics[ds];
@@ -199,9 +272,9 @@
     if (restart) { hero.elapsed = 0; hero.u = 0; hero.playing = !reduceMotion; if (reduceMotion) hero.u = 1; }
     for (const m of ["fm", "rf2"]) {
       const e = errAt(ds, m, "euler", K);
-      $(`hero-read-${m}`).innerHTML = `Sample error <span class="val">${fmt(e)}</span> with ${K} step${K > 1 ? "s" : ""}. ` +
-        `Two sets of real data differ by ${fmt(M(ds).floor)}.`;
+      $(`hero-read-${m}`).innerHTML = `Sample error <span class="val">${fmt(e)}</span> after ${K} step${K > 1 ? "s" : ""}`;
     }
+    $("hero-floor").textContent = `For scale: two independent samples of real data from this distribution differ by ${fmt(M(ds).floor)}. No model can reliably score below that.`;
     hero.needsDraw = true;
     prefetchHero();
   }
@@ -213,13 +286,14 @@
       if (!workersIdle()) return setTimeout(go, 250);
       for (const j of order) {
         const K = STEP_CHOICES[j];
-        if (K > 64) continue;
-        requestPath(ds, "fm", K, { P: hero.P, seed: hero.seed, lane: 0 });
-        requestPath(ds, "rf2", K, { P: hero.P, seed: hero.seed, lane: 1 });
+        if (K > 32 || ds !== state.dataset) continue;
+        requestPath(ds, "fm", K, { P: hero.P, seed: hero.seed, lane: 0, urgent: false });
+        requestPath(ds, "rf2", K, { P: hero.P, seed: hero.seed, lane: 1, urgent: false });
       }
     };
-    setTimeout(go, 400);
+    clearTimeout(prefetchTimer); prefetchTimer = setTimeout(go, 600);
   }
+  let prefetchTimer = 0;
   function drawHeroPanel(model, sProgress) {
     const cv = hero.canvases[model], job = hero.jobs[model];
     const g = fitCanvas(cv), { ctx, dpr } = g;
@@ -241,12 +315,12 @@
     }
     ctx.stroke(); ctx.globalAlpha = 1;
     // particles
-    ctx.fillStyle = col; const r = 1.55 * dpr;
+    const spr = dotSprite(col, 2.9 * dpr), hd = spr.width / 2;  // stamping a cached dot is far faster than arc()
     for (let p = 0; p < P; p++) {
       const a = i * n + 2 * p;
       let x = path[a], y = path[a + 1];
       if (i < K && f > 0) { const b = (i + 1) * n + 2 * p; x += f * (path[b] - x); y += f * (path[b + 1] - y); }
-      ctx.beginPath(); ctx.arc(g.sx(x), g.sy(y), r, 0, 6.2832); ctx.fill();
+      ctx.drawImage(spr, g.sx(x) - hd, g.sy(y) - hd);
     }
     $(`hero-status-${model}`).textContent = job.done ? "" : "computing…";
   }
@@ -263,20 +337,24 @@
     if (hero.needsDraw && hero.visible) {
       const s = ease(hero.u);
       drawHeroPanel("fm", s); drawHeroPanel("rf2", s);
-      $("hero-time").value = String(Math.round((1 - s) * 1000));
+      $("hero-time").value = String(Math.round(s * 1000));
       $("hero-time-out").textContent = `t = ${(1 - s).toFixed(2)}`;
+      $("hero-time").setAttribute("aria-valuetext", `t = ${(1 - s).toFixed(2)}`);
       hero.needsDraw = hero.playing || !(hero.jobs.fm?.done && hero.jobs.rf2?.done);
     }
     requestAnimationFrame(heroFrame);
   }
   function setupHero() {
     makeSwatches($("hero-data"));
-    buildRuler($("hero-steps"), STEP_CHOICES, () => state.steps, (K) => setState({ steps: K }));
+    const rulerSvg = $("hero-steps");
+    buildRuler(rulerSvg, STEP_CHOICES, () => state.steps, (K) => setState({ steps: K }));
+    let rw = rulerSvg.getBoundingClientRect().width;
+    new ResizeObserver(() => { const w = rulerSvg.getBoundingClientRect().width; if (Math.abs(w - rw) > 4) { rw = w; buildRuler(rulerSvg, STEP_CHOICES, () => state.steps, (K) => setState({ steps: K }), true); } }).observe(rulerSvg);
     $("hero-replay").addEventListener("click", () => heroRun(true));
     const tIn = $("hero-time");
     tIn.addEventListener("input", () => {
       hero.playing = false; hero.scrubbing = true;
-      const s = 1 - tIn.value / 1000; // s is the eased progress; invert ease numerically
+      const s = tIn.value / 1000; // s is the eased progress; invert ease numerically
       let lo = 0, hi = 1;
       for (let it = 0; it < 30; it++) { const mid = (lo + hi) / 2; if (ease(mid) < s) lo = mid; else hi = mid; }
       hero.u = lo; hero.elapsed = lo * hero.dur; hero.needsDraw = true;
@@ -291,8 +369,8 @@
 
   // ---------------------------------------------------------------- the steps ruler
   function buildRuler(svg, values, get, set) {
-    const W = 400, H = 54, x0 = 14, x1 = W - 14, base = 22;
-    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    const W = Math.max(220, Math.round(svg.getBoundingClientRect().width) || 300), H = 54, x0 = 12, x1 = W - 14, base = 22;
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.innerHTML = "";
     const lmax = Math.log2(values[values.length - 1]);
     const X = (v) => x0 + ((x1 - x0) * Math.log2(v)) / lmax;
     el("line", { class: "base", x1: x0, x2: x1, y1: base, y2: base }, svg);
@@ -319,6 +397,9 @@
       for (const v of values) { const d = Math.abs(X(v) - x); if (d < bd) { bd = d; best = v; } }
       if (best !== get()) set(best);
     };
+    svg._update = update;
+    if (svg._wired) { update(); return; }
+    svg._wired = true;
     let drag = false;
     svg.addEventListener("pointerdown", (e) => { drag = true; svg.setPointerCapture(e.pointerId); pick(e.clientX); });
     svg.addEventListener("pointermove", (e) => { if (drag) pick(e.clientX); });
@@ -330,7 +411,7 @@
       if (e.key === "Home") { set(values[0]); e.preventDefault(); }
       if (e.key === "End") { set(values[values.length - 1]); e.preventDefault(); }
     });
-    onState(update); update();
+    onState(() => svg._update()); update();
   }
 
   // ================================================================= Figure 2: training pairs
