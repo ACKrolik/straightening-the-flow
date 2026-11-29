@@ -17,18 +17,14 @@ md = lambda s: cells.append(nbf.v4.new_markdown_cell(s.strip()))
 code = lambda s: cells.append(nbf.v4.new_code_cell(s.strip()))
 
 md("""
-# Straightening the flow: retrain it yourself
+# Straightening the flow
 
-This notebook retrains the models behind the interactive page, on one dataset at a time:
+How much does the pairing of noise and data matter for one-step sampling? This notebook trains two networks on one of the five datasets in the demo. The first uses independent pairs. The second learns from pairs made by running the first model. You can also train the minibatch optimal transport baseline with `RUN_OT = True`.
 
-1. **Flow matching**: noise and data paired at random.
-2. **Reflow**: retrain on (noise, model output) pairs produced by the flow-matching model.
-3. Optionally, **minibatch optimal-transport pairing**. It is slow on a CPU, so it is off by default.
-
-It runs on the free Colab CPU runtime. Flow matching plus reflow on one dataset takes a few minutes. Every number is computed fresh, and with the same seeds it reproduces `results/<dataset>.json` from the repository, up to floating-point differences between machines.
+Select a CPU runtime in Colab and run the cells in order. The settings and seeds match the demo. PyTorch versions and CPU implementations can change the fitted weights and the resulting errors.
 """)
 
-md("## 1. Install the small `stflow` package\nThese cells write the package files from the repository into this runtime.")
+md("## 1. Set up the experiment\nThese cells copy the model and training code into the Colab runtime.")
 for f in ["__init__.py", "datasets.py", "model.py", "sample.py", "metrics.py", "exact.py", "train.py", "pairs.py", "export.py"]:
     src = (ROOT / "stflow" / f).read_text()
     code(f"%%writefile stflow/{f}\n{src}")
@@ -51,8 +47,12 @@ pool = D.sample(DATASET, 200_000, seed=1)
 test = D.sample(DATASET, 5000, seed=2)
 eps = D.noise(5000, seed=4)
 floor = sliced_wasserstein(D.sample(DATASET, 5000, seed=3), test)
-print(f"{D.LABELS[DATASET]}: sampling floor (two real samples) = {floor:.4f}")
-plt.figure(figsize=(3.2, 3.2)); plt.scatter(*test[:2000].T, s=1, c="k"); plt.gca().set_aspect("equal"); plt.title(D.LABELS[DATASET]); plt.show()
+print(f"{D.LABELS[DATASET]}: distance between two real samples = {floor:.4f}")
+plot_order = np.random.default_rng(42).permutation(len(test))
+plt.figure(figsize=(3.2, 3.2))
+plt.scatter(*test[plot_order[:2000]].T, s=1, c="k")
+plt.gca().set(aspect="equal", title=D.LABELS[DATASET], xlabel="x₁", ylabel="x₂")
+plt.show()
 """)
 
 md("## 3. Flow matching with random pairs")
@@ -84,13 +84,13 @@ for row, (name, net) in enumerate([("flow matching", fm), ("reflow", rf)]):
     for col, K in enumerate([1, 6, 64]):
         z, path = euler(net, eps[:900], K, return_path=True)
         a = ax[row, col]
-        a.scatter(*test[:1500].T, s=1, c="#c9d0da")
+        a.scatter(*test[plot_order[:1500]].T, s=1, c="#c9d0da")
         for p in range(0, 900, 4):
             a.plot(path[:, p, 0], path[:, p, 1], lw=0.4, alpha=0.35, c="#c93356" if row == 0 else "#2368b3")
         a.scatter(*z.T, s=2, c="#c93356" if row == 0 else "#2368b3")
         err = sliced_wasserstein(euler(net, eps, K), test)
         a.set_title(f"{name}, {K} step{'s' if K > 1 else ''}: error {err:.3f}", fontsize=9)
-        a.set_xlim(-3.3, 3.3); a.set_ylim(-3.3, 3.3); a.set_aspect("equal"); a.set_xticks([]); a.set_yticks([])
+        a.set(xlim=(-3.3, 3.3), ylim=(-3.3, 3.3), aspect="equal", xlabel="x₁", ylabel="x₂")
 plt.tight_layout(); plt.show()
 """)
 
@@ -101,7 +101,7 @@ fig, ax = plt.subplots(1, 2, figsize=(11, 4))
 colors = {"flow matching": "#c93356", "reflow": "#2368b3", "minibatch OT": "#c47a0e"}
 for name, net in models.items():
     ax[0].plot(Ks, [sliced_wasserstein(euler(net, eps, k), test) for k in Ks], "o-", ms=3, c=colors[name], label=name)
-ax[0].axhline(floor, c="gray", lw=1); ax[0].text(90, floor * 1.08, "sampling floor", fontsize=8, color="gray", ha="right")
+ax[0].axhline(floor, c="gray", lw=1, ls="--", label="two real samples")
 ax[0].set_xscale("log", base=2); ax[0].set_yscale("log"); ax[0].set_xlabel("Euler steps"); ax[0].set_ylabel("sliced Wasserstein error"); ax[0].legend()
 ax[1].plot(fm_log.step, fm_log.loss, c=colors["flow matching"], label="flow matching")
 ax[1].plot(rf_log.step, rf_log.loss, c=colors["reflow"], label="reflow")
@@ -114,11 +114,11 @@ for name, net in models.items():
 """)
 
 md("""
-## 7. What to look for
+## Reading the plots
 
-- **One step of flow matching lands near the data mean.** Equation (4) on the page explains why: a single Euler step from pure noise lands on the average of all possible destinations.
-- **Reflow's one-step error is close to flow matching's many-step error.**
-- **Flow matching's loss plateaus far above zero, and reflow's falls almost to zero.** On eight Gaussians the plateau is the irreducible loss computed from the exact velocity, 3.72.
+With independent pairing, knowing the starting noise tells us nothing about the destination. The optimal first Euler step therefore lands at the data mean. Look at the spread of the learned model's one-step samples around that point.
+
+Compare one step of reflow with 64 steps of flow matching. The dashed line gives a scale for the finite-sample error by comparing two draws of real data. The training losses use different pairs, so a lower training loss alone does not establish better sample quality.
 """)
 
 nb["cells"] = cells
