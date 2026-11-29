@@ -94,7 +94,7 @@
 
 <div class="prose">
 
-<p>With random pairs, lines cross everywhere. On eight Gaussians, {{eight.pairs.independent.crossing_fraction:pct0}} of pairs of lines cross somewhere in the plane, and {{eight.pairs.independent.conflicts:pct1}} conflict: they arrive at the same place at the same moment heading in different directions. Reflow pairs conflict {{eight.pairs.reflow.conflicts:pct3}} of the time, about one pair in {{derived.eight.reflow_one_in:int}}. The next section shows why that difference matters.</p>
+<p>With random pairs, lines cross everywhere. On eight Gaussians, {{eight.pairs.independent.crossing_fraction:pct0}} of pairs of lines cross somewhere in the plane, and {{eight.pairs.independent.conflicts:pct1}} conflict: they arrive at the same place at the same moment heading in different directions. Reflow pairs conflict {{eight.pairs.reflow.conflicts:pct4}} of the time, about one pair in {{derived.eight.reflow_one_in:int}}. The next section shows why that difference matters.</p>
 
 <h2>Why the paths bend</h2>
 
@@ -186,7 +186,7 @@
 
 <div class="prose">
 
-<p>Three things stand out. First, with one evaluation, flow matching's error is {{derived.eight.onestep_ratio:x0}} reflow's on eight Gaussians, and between {{derived.min_ratio:int}} and {{derived.max_ratio:int}} times on the other datasets. Second, a better solver does not rescue it. Heun's method helps flow matching at moderate budgets, but with one step (two evaluations) it still lands near the mean. The problem is not how accurately the ODE is solved but where the ODE goes. Third, a second round of reflow buys little. The paths are already nearly straight after one, as Table 1 shows.</p>
+<p>Three things stand out. First, with one evaluation, flow matching's error is {{derived.eight.onestep_ratio:x0}} reflow's on eight Gaussians, and between {{derived.min_ratio:int}} and {{derived.max_ratio:int}} times on the other datasets. Second, a better solver does not rescue it. Heun's method helps flow matching at moderate budgets, but with one step (two evaluations) its error on eight Gaussians is still {{eight.models.fm.heun.1:f2}}, {{derived.eight.heun_ratio:x0}} reflow's one-evaluation error. The problem is not the solver's order but the shape of the paths: any solver allowed only a few steps cuts the corners of a curved path. Third, a second round of reflow buys little. The paths are already nearly straight after one, as Table 1 shows.</p>
 
 </div>
 
@@ -204,7 +204,7 @@
 <ul>
   <li><strong>It costs a second training run plus a large sampling job.</strong> Each round needs {{config.n_pairs:int}} full ODE solves at {{derived.pair_evals_each:int}} network evaluations each, {{derived.pair_evals_total_m:f0}} million evaluations in all, before the new model trains. At image scale, generating the reflow dataset becomes a major cost.</li>
   <li><strong>It can only copy its teacher.</strong> The reflowed model learns to reproduce flow matching's own samples, so its many-step quality cannot beat flow matching's, and any mistake flow matching makes is inherited. On eight Gaussians, both reach about the sampling floor at 128 steps ({{eight.models.fm.euler.128:f3}} and {{eight.models.rf2.euler.128:f3}}). What reflow buys is reaching that quality in one step, not reaching a better quality.</li>
-  <li><strong>Repeating it has diminishing returns.</strong> A second round straightens a little further, but the one-step error barely moves, and each round adds error from the solver and the finite pair set.</li>
+  <li><strong>Repeating it has diminishing returns.</strong> A second round straightens a little further, but the one-step error barely moves, and each round can add a little error of its own, from the ODE solver and the finite set of pairs.</li>
 </ul>
 
 <h3>A cheaper alternative: pair well from the start</h3>
@@ -259,7 +259,7 @@
 
 <p><strong>This page runs the real models.</strong> The browser evaluates the trained networks directly, in plain JavaScript, on background threads. A test in the repository checks that it reproduces PyTorch to within a few parts per million.</p>
 
-<span class="note">Code, the training notebook and every number on this page come from one script, scripts/run_all.py, which retrains everything from scratch in about half an hour on a laptop CPU.</span>
+<span class="note">Every number on this page comes from scripts/run_all.py in the repository, which retrains everything from scratch in about half an hour on two CPU cores. A notebook there retrains any one dataset in Colab.</span>
 
 <h2>References</h2>
 

@@ -33,7 +33,10 @@ for (const d of order) {
     reflow_one_in: metrics[d].pairs.reflow.conflicts > 0 ? Math.round(1 / metrics[d].pairs.reflow.conflicts / 1000) * 1000 : null,
   };
 }
-for (const d of order) derived[d].ot_slowdown = metrics[d].models.ot.train_seconds / metrics[d].models.fm.train_seconds;
+for (const d of order) {
+  derived[d].ot_slowdown = metrics[d].models.ot.train_seconds / metrics[d].models.fm.train_seconds;
+  derived[d].heun_ratio = metrics[d].models.fm.heun["1"] / metrics[d].models.rf2.euler["1"];
+}
 const fmx = order.map((d) => metrics[d].models.fm.excess_length), rfx = order.map((d) => metrics[d].models.rf2.excess_length);
 derived.max_excess = Math.max(...fmx);
 derived.max_rf2_excess = Math.max(...rfx);
