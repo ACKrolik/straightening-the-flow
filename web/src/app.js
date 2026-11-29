@@ -1,0 +1,711 @@
+/* Straightening the flow: page logic. Depends on FlowEngine (engine.js) and the inline JSON data. */
+(() => {
+  "use strict";
+
+  // ---------------------------------------------------------------- data & tokens
+  const DATA = JSON.parse(document.getElementById("flow-data").textContent);
+  const ORDER = DATA.order;
+  const root = getComputedStyle(document.documentElement);
+  const tok = (n) => root.getPropertyValue(n).trim();
+  const COLOR = { fm: tok("--fm"), rf2: tok("--rf"), rf3: tok("--rf3"), ot: tok("--ot"), exact: tok("--exact") };
+  const INK = { ink: tok("--ink"), ink2: tok("--ink-2"), ink3: tok("--ink-3"), grid: tok("--grid"), plate: tok("--plate"),
+                noise: tok("--noise"), data: tok("--data"), surface: tok("--surface"), hair: tok("--hair") };
+  const NAME = { fm: "Flow matching", rf2: "Reflow, once", rf3: "Reflow, twice", ot: "Minibatch OT pairs", exact: "Exact velocity" };
+  const MODELS = ["fm", "rf2", "rf3", "ot"];
+  const STEP_CHOICES = [1, 2, 3, 4, 6, 8, 16, 32, 64, 128];
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const $ = (id) => document.getElementById(id);
+  const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+  const ease = (u) => (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2);
+  const fmt = (x, d = 3) => (x == null || !isFinite(x) ? "n/a" : x.toFixed(d));
+  const svgNS = "http://www.w3.org/2000/svg";
+  const el = (tag, attrs = {}, parent) => {
+    const n = document.createElementNS(svgNS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (parent) parent.appendChild(n);
+    return n;
+  };
+
+  // ---------------------------------------------------------------- shared state
+  const state = { dataset: "eight", steps: 1, solver: "euler" };
+  const listeners = [];
+  function setState(patch) {
+    let changed = false;
+    for (const [k, v] of Object.entries(patch)) if (state[k] !== v) { state[k] = v; changed = true; }
+    if (changed) listeners.forEach((f) => f(patch));
+  }
+  const onState = (f) => listeners.push(f);
+
+  // ---------------------------------------------------------------- world <-> canvas
+  const R = 3.3; // the plot shows [-R, R]^2
+  function fitCanvas(cv) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const r = cv.getBoundingClientRect();
+    const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    const ctx = cv.getContext("2d");
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    return { ctx, w, h, dpr, sx: (x) => ((x + R) / (2 * R)) * w, sy: (y) => ((R - y) / (2 * R)) * h, px: w / (2 * R) };
+  }
+  function drawGrid(g) {
+    const { ctx, w, h, sx, sy, dpr } = g;
+    ctx.fillStyle = INK.plate; ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = INK.grid; ctx.lineWidth = dpr; ctx.beginPath();
+    for (let k = -3; k <= 3; k++) {
+      const X = Math.round(sx(k)) + 0.5, Y = Math.round(sy(k)) + 0.5;
+      ctx.moveTo(X, 0); ctx.lineTo(X, h); ctx.moveTo(0, Y); ctx.lineTo(w, Y);
+    }
+    ctx.stroke();
+  }
+  const dataCache = new Map(); // offscreen renderings of the reference data
+  function drawData(g, ds, alpha = 1) {
+    const key = `${ds}|${g.w}`;
+    let off = dataCache.get(key);
+    if (!off) {
+      off = document.createElement("canvas"); off.width = g.w; off.height = g.h;
+      const c = off.getContext("2d"), pts = DATA.datasets[ds].points, r = 1.1 * g.dpr;
+      c.fillStyle = INK.data;
+      for (const [x, y] of pts) { c.beginPath(); c.arc(g.sx(x), g.sy(y), r, 0, 6.2832); c.fill(); }
+      dataCache.set(key, off);
+    }
+    g.ctx.globalAlpha = alpha; g.ctx.drawImage(off, 0, 0); g.ctx.globalAlpha = 1;
+  }
+
+  // ---------------------------------------------------------------- dataset swatches (all linked)
+  const swatchGroups = [];
+  function makeSwatches(container, only) {
+    const names = only || ORDER;
+    for (const ds of names) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "swatch"; b.dataset.ds = ds;
+      b.setAttribute("aria-pressed", String(ds === state.dataset));
+      b.title = DATA.datasets[ds].label;
+      const cv = document.createElement("canvas"); cv.width = 92; cv.height = 92;
+      const c = cv.getContext("2d"), pts = DATA.datasets[ds].points;
+      c.fillStyle = INK.ink2;
+      for (let i = 0; i < pts.length; i += 3) {
+        const [x, y] = pts[i];
+        c.fillRect(((x + 3) / 6) * 92 - 1, ((3 - y) / 6) * 92 - 1, 2, 2);
+      }
+      const span = document.createElement("span"); span.textContent = DATA.datasets[ds].label;
+      b.append(cv, span);
+      b.addEventListener("click", () => setState({ dataset: ds }));
+      container.appendChild(b);
+    }
+    swatchGroups.push(container);
+  }
+  onState((p) => {
+    if (!("dataset" in p)) return;
+    for (const g of swatchGroups) for (const b of g.children) b.setAttribute("aria-pressed", String(b.dataset.ds === state.dataset));
+  });
+
+  // ---------------------------------------------------------------- background workers
+  const WORKER_BODY = `
+    const models = {};
+    self.onmessage = (e) => {
+      const m = e.data;
+      if (m.type === "load") { models[m.key] = new FlowEngine.MLP(m.spec); return; }
+      const f = models[m.key], P = m.P, K = m.K, rows = K + 1, n = 2 * P;
+      const Z0 = FlowEngine.gaussianNoise(P, m.seed), path = new Float32Array(rows * n);
+      path.set(Z0, 0);
+      const z = Float32Array.from(Z0), v = new Float32Array(n), v1 = new Float32Array(n), zp = new Float32Array(n), h = 1 / K;
+      let sent = 0, last = performance.now();
+      for (let i = 0; i < K; i++) {
+        const t = 1 - i * h;
+        f.velocity(z, P, t, v);
+        if (m.solver === "heun") {
+          for (let j = 0; j < n; j++) zp[j] = z[j] - h * v[j];
+          f.velocity(zp, P, t - h, v1);
+          for (let j = 0; j < n; j++) z[j] -= 0.5 * h * (v[j] + v1[j]);
+        } else {
+          for (let j = 0; j < n; j++) z[j] -= h * v[j];
+        }
+        path.set(z, (i + 1) * n);
+        const now = performance.now();
+        if (now - last > 45 && i < K - 1) {
+          const part = path.slice(sent * n, (i + 2) * n);
+          self.postMessage({ id: m.id, from: sent, to: i + 2, data: part }, [part.buffer]);
+          sent = i + 2; last = now;
+        }
+      }
+      const part = path.slice(sent * n);
+      self.postMessage({ id: m.id, from: sent, to: rows, data: part, done: true }, [part.buffer]);
+    };`;
+  const workers = [];
+  const jobs = new Map(), byId = new Map();
+  let jobSeq = 0;
+  try {
+    const src = $("engine-src").textContent + "\n" + WORKER_BODY;
+    const url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+    for (let i = 0; i < 2; i++) {
+      const w = new Worker(url); w.loaded = new Set(); w.busy = 0;
+      w.onmessage = (e) => {
+        const d = e.data, job = byId.get(d.id);
+        if (!job) return;
+        job.path.set(d.data, d.from * job.n);
+        job.ready = d.to;
+        if (d.done) { job.done = true; w.busy--; byId.delete(d.id); }
+        job.subs.forEach((f) => f(job));
+      };
+      workers.push(w);
+    }
+  } catch (err) {
+    console.warn("Workers unavailable; computing on the main thread.", err);
+  }
+  const mainModels = new Map();
+  function mainModel(key) {
+    if (!mainModels.has(key)) { const [ds, m] = key.split("/"); mainModels.set(key, new FlowEngine.MLP(DATA.datasets[ds].models[m])); }
+    return mainModels.get(key);
+  }
+  // A path job: positions of P particles after each of K steps.
+  function requestPath(ds, model, K, { P = 900, seed = 7, solver = "euler", lane = 0 } = {}) {
+    const key = `${ds}/${model}`, ck = `${key}|${K}|${solver}|${P}|${seed}`;
+    if (jobs.has(ck)) return jobs.get(ck);
+    const n = 2 * P;
+    const job = { id: ++jobSeq, key, K, P, n, rows: K + 1, path: new Float32Array((K + 1) * n), ready: 0, done: false, subs: new Set() };
+    jobs.set(ck, job);
+    if (workers.length) {
+      const w = workers[lane % workers.length];
+      if (!w.loaded.has(key)) { w.postMessage({ type: "load", key, spec: DATA.datasets[ds].models[model] }); w.loaded.add(key); }
+      byId.set(job.id, job); w.busy++;
+      w.postMessage({ type: "path", id: job.id, key, K, P, seed, solver });
+    } else {
+      const f = mainModel(key), Z0 = FlowEngine.gaussianNoise(P, seed);
+      job.path = solver === "heun" ? FlowEngine.heunPath(f, Z0, P, K) : FlowEngine.eulerPath(f, Z0, P, K);
+      job.ready = job.rows; job.done = true;
+    }
+    return job;
+  }
+  const workersIdle = () => workers.every((w) => w.busy === 0);
+
+  // ---------------------------------------------------------------- metrics helpers
+  const M = (ds) => DATA.metrics[ds];
+  const errAt = (ds, model, solver, K) => {
+    const m = M(ds).models[model];
+    return m ? m[solver][String(K)] : undefined;
+  };
+
+  // ================================================================= Figure 1: hero
+  const hero = {
+    canvases: { fm: $("hero-fm"), rf2: $("hero-rf2") },
+    P: 900, seed: 7, u: 0, elapsed: 0, dur: 2000, playing: false, jobs: {}, last: 0, visible: true, scrubbing: false,
+  };
+  function heroDuration(K) { return 1500 + 1100 * Math.log2(K) / 7; }
+  function heroRun(restart = true) {
+    const ds = state.dataset, K = state.steps;
+    hero.jobs = { fm: requestPath(ds, "fm", K, { P: hero.P, seed: hero.seed, lane: 0 }),
+                  rf2: requestPath(ds, "rf2", K, { P: hero.P, seed: hero.seed, lane: 1 }) };
+    hero.dur = heroDuration(K);
+    if (restart) { hero.elapsed = 0; hero.u = 0; hero.playing = !reduceMotion; if (reduceMotion) hero.u = 1; }
+    for (const m of ["fm", "rf2"]) {
+      const e = errAt(ds, m, "euler", K);
+      $(`hero-read-${m}`).innerHTML = `Sample error <span class="val">${fmt(e)}</span> with ${K} step${K > 1 ? "s" : ""}. ` +
+        `Two sets of real data differ by ${fmt(M(ds).floor)}.`;
+    }
+    hero.needsDraw = true;
+    prefetchHero();
+  }
+  function prefetchHero() {
+    // warm the cache for neighbouring step counts once the visible job is done
+    const ds = state.dataset, i = STEP_CHOICES.indexOf(state.steps);
+    const order = [i + 1, i - 1, i + 2, i - 2, i + 3, i + 4, i + 5, i + 6, i + 7, i + 8, i + 9].filter((j) => j >= 0 && j < STEP_CHOICES.length);
+    const go = () => {
+      if (!workersIdle()) return setTimeout(go, 250);
+      for (const j of order) {
+        const K = STEP_CHOICES[j];
+        if (K > 64) continue;
+        requestPath(ds, "fm", K, { P: hero.P, seed: hero.seed, lane: 0 });
+        requestPath(ds, "rf2", K, { P: hero.P, seed: hero.seed, lane: 1 });
+      }
+    };
+    setTimeout(go, 400);
+  }
+  function drawHeroPanel(model, sProgress) {
+    const cv = hero.canvases[model], job = hero.jobs[model];
+    const g = fitCanvas(cv), { ctx, dpr } = g;
+    drawGrid(g); drawData(g, state.dataset, 0.9);
+    if (!job || job.ready === 0) return;
+    const K = job.K, P = job.P, n = job.n, path = job.path;
+    const sMax = Math.min(K, job.ready - 1);
+    const s = Math.min(sProgress * K, sMax), i = Math.floor(s), f = s - i;
+    const col = COLOR[model];
+    // trails for every third particle
+    ctx.strokeStyle = col; ctx.globalAlpha = 0.16; ctx.lineWidth = 1 * dpr; ctx.beginPath();
+    for (let p = 0; p < P; p += 3) {
+      ctx.moveTo(g.sx(path[2 * p]), g.sy(path[2 * p + 1]));
+      for (let k = 1; k <= i; k++) ctx.lineTo(g.sx(path[k * n + 2 * p]), g.sy(path[k * n + 2 * p + 1]));
+      if (i < K && f > 0) {
+        const a = i * n + 2 * p, b = (i + 1) * n + 2 * p;
+        ctx.lineTo(g.sx(path[a] + f * (path[b] - path[a])), g.sy(path[a + 1] + f * (path[b + 1] - path[a + 1])));
+      }
+    }
+    ctx.stroke(); ctx.globalAlpha = 1;
+    // particles
+    ctx.fillStyle = col; const r = 1.55 * dpr;
+    for (let p = 0; p < P; p++) {
+      const a = i * n + 2 * p;
+      let x = path[a], y = path[a + 1];
+      if (i < K && f > 0) { const b = (i + 1) * n + 2 * p; x += f * (path[b] - x); y += f * (path[b + 1] - y); }
+      ctx.beginPath(); ctx.arc(g.sx(x), g.sy(y), r, 0, 6.2832); ctx.fill();
+    }
+    $(`hero-status-${model}`).textContent = job.done ? "" : "computing…";
+  }
+  function heroFrame(now) {
+    const dt = hero.last ? Math.min(64, now - hero.last) : 16; hero.last = now;
+    if (hero.playing && hero.visible && !hero.scrubbing) {
+      const K = state.steps, needRow = Math.min(K, Math.floor(ease(clamp((hero.elapsed + dt) / hero.dur, 0, 1)) * K) + 1);
+      const ready = Math.min(hero.jobs.fm.ready, hero.jobs.rf2.ready) - 1;
+      if (ready >= needRow || ready >= K) hero.elapsed += dt; // hold the clock while the workers catch up
+      hero.u = clamp(hero.elapsed / hero.dur, 0, 1);
+      if (hero.u >= 1) hero.playing = false;
+      hero.needsDraw = true;
+    }
+    if (hero.needsDraw && hero.visible) {
+      const s = ease(hero.u);
+      drawHeroPanel("fm", s); drawHeroPanel("rf2", s);
+      $("hero-time").value = String(Math.round((1 - s) * 1000));
+      $("hero-time-out").textContent = `t = ${(1 - s).toFixed(2)}`;
+      hero.needsDraw = hero.playing || !(hero.jobs.fm?.done && hero.jobs.rf2?.done);
+    }
+    requestAnimationFrame(heroFrame);
+  }
+  function setupHero() {
+    makeSwatches($("hero-data"));
+    buildRuler($("hero-steps"), STEP_CHOICES, () => state.steps, (K) => setState({ steps: K }));
+    $("hero-replay").addEventListener("click", () => heroRun(true));
+    const tIn = $("hero-time");
+    tIn.addEventListener("input", () => {
+      hero.playing = false; hero.scrubbing = true;
+      const s = 1 - tIn.value / 1000; // s is the eased progress; invert ease numerically
+      let lo = 0, hi = 1;
+      for (let it = 0; it < 30; it++) { const mid = (lo + hi) / 2; if (ease(mid) < s) lo = mid; else hi = mid; }
+      hero.u = lo; hero.elapsed = lo * hero.dur; hero.needsDraw = true;
+    });
+    tIn.addEventListener("change", () => { hero.scrubbing = false; });
+    onState((p) => { if ("dataset" in p || "steps" in p) heroRun(true); });
+    new IntersectionObserver((es) => { hero.visible = es[0].isIntersecting; if (hero.visible) hero.needsDraw = true; }, { rootMargin: "100px" }).observe($("fig-hero"));
+    new ResizeObserver(() => { dataCache.clear(); hero.needsDraw = true; }).observe($("hero-fm"));
+    heroRun(true);
+    requestAnimationFrame(heroFrame);
+  }
+
+  // ---------------------------------------------------------------- the steps ruler
+  function buildRuler(svg, values, get, set) {
+    const W = 400, H = 54, x0 = 14, x1 = W - 14, base = 22;
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    const lmax = Math.log2(values[values.length - 1]);
+    const X = (v) => x0 + ((x1 - x0) * Math.log2(v)) / lmax;
+    el("line", { class: "base", x1: x0, x2: x1, y1: base, y2: base }, svg);
+    for (let v = 1; v <= values[values.length - 1]; v *= 2)
+      for (let k = 1; k < 2 && v * 2 <= values[values.length - 1]; k++) {
+        for (let q = 1; q < 4; q++) { const vv = v * (1 + q / 4); el("line", { class: "minor", x1: X(vv), x2: X(vv), y1: base, y2: base + 4 }, svg); }
+      }
+    const labels = [];
+    for (const v of values) {
+      el("line", { class: "tick", x1: X(v), x2: X(v), y1: base, y2: base + 8 }, svg);
+      const t = el("text", { x: X(v), y: base + 22 }, svg); t.textContent = v; labels.push(t);
+    }
+    const hand = el("path", { class: "hand", d: "M -6 -9 L 6 -9 L 0 0 Z" }, svg);
+    const update = () => {
+      const v = get();
+      hand.setAttribute("transform", `translate(${X(v)},${base - 1})`);
+      labels.forEach((t, i) => t.classList.toggle("on", values[i] === v));
+      svg.setAttribute("aria-valuenow", v); svg.setAttribute("aria-valuetext", `${v} step${v > 1 ? "s" : ""}`);
+      svg.setAttribute("aria-valuemin", values[0]); svg.setAttribute("aria-valuemax", values[values.length - 1]);
+    };
+    const pick = (clientX) => {
+      const r = svg.getBoundingClientRect(), x = ((clientX - r.left) / r.width) * W;
+      let best = values[0], bd = Infinity;
+      for (const v of values) { const d = Math.abs(X(v) - x); if (d < bd) { bd = d; best = v; } }
+      if (best !== get()) set(best);
+    };
+    let drag = false;
+    svg.addEventListener("pointerdown", (e) => { drag = true; svg.setPointerCapture(e.pointerId); pick(e.clientX); });
+    svg.addEventListener("pointermove", (e) => { if (drag) pick(e.clientX); });
+    svg.addEventListener("pointerup", () => { drag = false; });
+    svg.addEventListener("keydown", (e) => {
+      const i = values.indexOf(get());
+      if (e.key === "ArrowRight" || e.key === "ArrowUp") { set(values[Math.min(values.length - 1, i + 1)]); e.preventDefault(); }
+      if (e.key === "ArrowLeft" || e.key === "ArrowDown") { set(values[Math.max(0, i - 1)]); e.preventDefault(); }
+      if (e.key === "Home") { set(values[0]); e.preventDefault(); }
+      if (e.key === "End") { set(values[values.length - 1]); e.preventDefault(); }
+    });
+    onState(update); update();
+  }
+
+  // ================================================================= Figure 2: training pairs
+  const pairs = { t: 0.6, playing: false, start: 0, needsDraw: true, visible: false };
+  function drawPairs(which, cv) {
+    const g = fitCanvas(cv), { ctx, dpr } = g, ds = DATA.datasets[state.dataset];
+    drawGrid(g);
+    const [E, X] = which === "ind" ? ds.pairs_independent : ds.pairs_reflow;
+    const N = Math.min(400, E.length), t = pairs.t, col = which === "ind" ? COLOR.fm : COLOR.rf2;
+    ctx.strokeStyle = col; ctx.globalAlpha = 0.17; ctx.lineWidth = dpr; ctx.beginPath();
+    for (let i = 0; i < N; i++) { ctx.moveTo(g.sx(E[i][0]), g.sy(E[i][1])); ctx.lineTo(g.sx(X[i][0]), g.sy(X[i][1])); }
+    ctx.stroke(); ctx.globalAlpha = 1;
+    const r = 1.5 * dpr;
+    ctx.fillStyle = INK.noise;
+    for (let i = 0; i < N; i++) { ctx.beginPath(); ctx.arc(g.sx(E[i][0]), g.sy(E[i][1]), r * 0.8, 0, 6.2832); ctx.fill(); }
+    ctx.fillStyle = INK.ink3;
+    for (let i = 0; i < N; i++) { ctx.beginPath(); ctx.arc(g.sx(X[i][0]), g.sy(X[i][1]), r * 0.8, 0, 6.2832); ctx.fill(); }
+    ctx.fillStyle = INK.ink;
+    for (let i = 0; i < N; i++) {
+      const x = (1 - t) * X[i][0] + t * E[i][0], y = (1 - t) * X[i][1] + t * E[i][1];
+      ctx.beginPath(); ctx.arc(g.sx(x), g.sy(y), r * 1.25, 0, 6.2832); ctx.fill();
+    }
+  }
+  function pairsReadouts() {
+    const pm = M(state.dataset).pairs;
+    const pct = (v) => (v === 0 ? "0%" : v < 1e-4 ? `${(100 * v).toFixed(4)}%` : v < 0.01 ? `${(100 * v).toFixed(3)}%` : `${(100 * v).toFixed(1)}%`);
+    const line = (k) => `Conflicting pairs of lines: <span class="val">${pct(pm[k].conflicts)}</span>. ` +
+      `Lines that cross somewhere: ${pct(pm[k].crossing_fraction)}.`;
+    $("pairs-read-ind").innerHTML = line("independent");
+    $("pairs-read-rf").innerHTML = line("reflow");
+  }
+  function pairsFrame(now) {
+    if (pairs.playing) {
+      const u = clamp((now - pairs.start) / 4200, 0, 1);
+      pairs.t = 1 - ease(u);
+      if (u >= 1) { pairs.playing = false; $("pairs-play").textContent = "Play"; }
+      pairs.needsDraw = true;
+    }
+    if (pairs.needsDraw && pairs.visible) {
+      drawPairs("ind", $("pairs-ind")); drawPairs("rf", $("pairs-rf"));
+      $("pairs-time").value = String(Math.round(pairs.t * 1000));
+      $("pairs-time-out").textContent = `t = ${pairs.t.toFixed(2)}`;
+      pairs.needsDraw = pairs.playing;
+    }
+    requestAnimationFrame(pairsFrame);
+  }
+  function setupPairs() {
+    makeSwatches($("pairs-data"));
+    $("pairs-play").addEventListener("click", () => {
+      if (pairs.playing) { pairs.playing = false; $("pairs-play").textContent = "Play"; return; }
+      pairs.start = performance.now(); pairs.playing = true; $("pairs-play").textContent = "Pause";
+      if (reduceMotion) { pairs.playing = false; pairs.t = 0; pairs.needsDraw = true; $("pairs-play").textContent = "Play"; }
+    });
+    $("pairs-time").addEventListener("input", (e) => { pairs.playing = false; $("pairs-play").textContent = "Play"; pairs.t = e.target.value / 1000; pairs.needsDraw = true; });
+    onState((p) => { if ("dataset" in p) { pairsReadouts(); pairs.needsDraw = true; } });
+    new IntersectionObserver((es) => { pairs.visible = es[0].isIntersecting; pairs.needsDraw = true; }, { rootMargin: "100px" }).observe($("fig-pairs"));
+    new ResizeObserver(() => { pairs.needsDraw = true; }).observe($("pairs-ind"));
+    pairsReadouts();
+    requestAnimationFrame(pairsFrame);
+  }
+
+  // ================================================================= Figure 3: the exact field probe
+  const gmm = new FlowEngine.ExactGMM(DATA.gmm.eight);
+  const probe = { z: [0.55, -0.75], t: 1, playing: false, needsDraw: true, drag: false, visible: false };
+  function exactPath(z0, t0, tEnd, steps) {
+    const pts = [[z0[0], z0[1], t0]], z = new Float32Array([z0[0], z0[1]]), v = new Float32Array(2), h = (t0 - tEnd) / steps;
+    for (let i = 0; i < steps; i++) {
+      const t = t0 - i * h; gmm.velocity(z, 1, t, v);
+      z[0] -= h * v[0]; z[1] -= h * v[1]; pts.push([z[0], z[1], t - h]);
+    }
+    return pts;
+  }
+  function drawProbe() {
+    const cv = $("probe"), g = fitCanvas(cv), { ctx, dpr } = g;
+    drawGrid(g);
+    const t = probe.t, s2 = gmm.s2, sig = Math.sqrt((1 - t) ** 2 * s2 + t * t);
+    // the data blurred to time t: each component is N((1-t) mu_k, sig^2 I)
+    for (const mu of gmm.mu) {
+      const cx = g.sx((1 - t) * mu[0]), cy = g.sy((1 - t) * mu[1]), rr = 2 * sig * g.px;
+      const grd = ctx.createRadialGradient(cx, cy, 0, cx, cy, rr);
+      grd.addColorStop(0, "rgba(120,130,148,0.20)"); grd.addColorStop(1, "rgba(120,130,148,0)");
+      ctx.fillStyle = grd; ctx.beginPath(); ctx.arc(cx, cy, rr, 0, 6.2832); ctx.fill();
+    }
+    const [zx, zy] = probe.z, post = gmm.posterior(zx, zy, t), tt = post.t;
+    // training lines through z, one per component, weighted by posterior
+    for (let k = 0; k < gmm.K; k++) {
+      const [xk, yk] = post.ex[k], ex = (zx - (1 - tt) * xk) / tt, ey = (zy - (1 - tt) * yk) / tt;
+      ctx.strokeStyle = INK.ink2; ctx.globalAlpha = 0.06 + 0.8 * post.r[k]; ctx.lineWidth = (0.8 + 1.4 * post.r[k]) * dpr;
+      ctx.beginPath(); ctx.moveTo(g.sx(xk), g.sy(yk)); ctx.lineTo(g.sx(ex), g.sy(ey)); ctx.stroke();
+      ctx.fillStyle = INK.ink2; ctx.beginPath(); ctx.arc(g.sx(xk), g.sy(yk), (1.5 + 4 * post.r[k]) * dpr, 0, 6.2832); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    // exact path through z, backwards to t = 0 (strong) and forwards to t = 1 (faint)
+    const down = exactPath(probe.z, t, 0.0005, 400), up = t < 0.999 ? exactPath(probe.z, t, 1, -400) : [];
+    ctx.strokeStyle = COLOR.fm; ctx.lineWidth = 1.2 * dpr; ctx.globalAlpha = 0.45; ctx.beginPath();
+    up.forEach(([x, y], i) => (i ? ctx.lineTo(g.sx(x), g.sy(y)) : ctx.moveTo(g.sx(x), g.sy(y)))); ctx.stroke();
+    ctx.globalAlpha = 1; ctx.lineWidth = 2.2 * dpr; ctx.beginPath();
+    down.forEach(([x, y], i) => (i ? ctx.lineTo(g.sx(x), g.sy(y)) : ctx.moveTo(g.sx(x), g.sy(y)))); ctx.stroke();
+    const end = down[down.length - 1];
+    ctx.fillStyle = COLOR.fm; ctx.beginPath(); ctx.arc(g.sx(end[0]), g.sy(end[1]), 4 * dpr, 0, 6.2832); ctx.fill();
+    // one Euler step lands on the posterior mean
+    let mx = 0, my = 0;
+    for (let k = 0; k < gmm.K; k++) { mx += post.r[k] * post.ex[k][0]; my += post.r[k] * post.ex[k][1]; }
+    ctx.strokeStyle = INK.ink; ctx.lineWidth = 1.5 * dpr; ctx.setLineDash([5 * dpr, 4 * dpr]);
+    ctx.beginPath(); ctx.moveTo(g.sx(zx), g.sy(zy)); ctx.lineTo(g.sx(mx), g.sy(my)); ctx.stroke(); ctx.setLineDash([]);
+    const X = g.sx(mx), Y = g.sy(my), a = 5 * dpr;
+    ctx.lineWidth = 2 * dpr; ctx.beginPath(); ctx.moveTo(X - a, Y - a); ctx.lineTo(X + a, Y + a); ctx.moveTo(X + a, Y - a); ctx.lineTo(X - a, Y + a); ctx.stroke();
+    // the probe handle
+    ctx.fillStyle = INK.surface; ctx.strokeStyle = INK.ink; ctx.lineWidth = 2 * dpr;
+    ctx.beginPath(); ctx.arc(g.sx(zx), g.sy(zy), 7 * dpr, 0, 6.2832); ctx.fill(); ctx.stroke();
+    // side panel
+    let H = 0; for (const r of post.r) if (r > 1e-12) H -= r * Math.log(r);
+    $("probe-eff").textContent = `${Math.exp(H).toFixed(1)} of 8 clusters`;
+    const bars = $("probe-weights").children;
+    for (let k = 0; k < gmm.K; k++) bars[k].style.height = `${Math.max(2, 100 * post.r[k])}%`;
+    const miss = Math.hypot(end[0] - mx, end[1] - my);
+    $("probe-time").value = String(Math.round(t * 1000));
+    $("probe-time-out").textContent = `t = ${t.toFixed(2)}`;
+    $("probe-text").innerHTML = t > 0.97
+      ? `At <i>t</i> = ${t.toFixed(2)} the point says almost nothing about which cluster it came from. One Euler step from here lands at (${mx.toFixed(2)}, ${my.toFixed(2)}), essentially the mean of the data, where there is no data. The exact path ends <span class="num">${miss.toFixed(2)}</span> away.`
+      : `One Euler step from here lands on the average destination, (${mx.toFixed(2)}, ${my.toFixed(2)}). The exact path ends at (${end[0].toFixed(2)}, ${end[1].toFixed(2)}), <span class="num">${miss.toFixed(2)}</span> away. The fewer clusters remain plausible, the smaller this gap.`;
+  }
+  function probeFrame() {
+    if (probe.playing) {
+      const dtT = 0.006; // advance along the exact path
+      if (probe.t <= 0.021) { probe.playing = false; $("probe-play").textContent = "Follow the exact path"; }
+      else {
+        const z = new Float32Array(probe.z), v = new Float32Array(2), h = Math.min(dtT, probe.t - 0.02), sub = 6;
+        for (let i = 0; i < sub; i++) { gmm.velocity(z, 1, probe.t - (i * h) / sub, v); z[0] -= (h / sub) * v[0]; z[1] -= (h / sub) * v[1]; }
+        probe.z = [z[0], z[1]]; probe.t -= h;
+      }
+      probe.needsDraw = true;
+    }
+    if (probe.needsDraw && probe.visible) { drawProbe(); probe.needsDraw = probe.playing; }
+    requestAnimationFrame(probeFrame);
+  }
+  function setupProbe() {
+    const wb = $("probe-weights"); for (let k = 0; k < 8; k++) wb.appendChild(document.createElement("span"));
+    const cv = $("probe");
+    const toWorld = (e) => { const r = cv.getBoundingClientRect(); return [((e.clientX - r.left) / r.width) * 2 * R - R, R - ((e.clientY - r.top) / r.height) * 2 * R]; };
+    cv.addEventListener("pointerdown", (e) => { probe.drag = true; probe.playing = false; $("probe-play").textContent = "Follow the exact path"; cv.setPointerCapture(e.pointerId); probe.z = toWorld(e).map((v) => clamp(v, -R, R)); probe.needsDraw = true; });
+    cv.addEventListener("pointermove", (e) => { if (probe.drag) { probe.z = toWorld(e).map((v) => clamp(v, -R, R)); probe.needsDraw = true; } });
+    cv.addEventListener("pointerup", () => { probe.drag = false; });
+    cv.tabIndex = 0;
+    cv.addEventListener("keydown", (e) => {
+      const d = 0.1, k = { ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, d], ArrowDown: [0, -d] }[e.key];
+      if (k) { probe.z = [clamp(probe.z[0] + k[0], -R, R), clamp(probe.z[1] + k[1], -R, R)]; probe.needsDraw = true; e.preventDefault(); }
+    });
+    $("probe-time").addEventListener("input", (e) => { probe.playing = false; $("probe-play").textContent = "Follow the exact path"; probe.t = e.target.value / 1000; probe.needsDraw = true; });
+    $("probe-play").addEventListener("click", () => {
+      if (probe.playing) { probe.playing = false; $("probe-play").textContent = "Follow the exact path"; return; }
+      if (probe.t <= 0.021) { probe.t = 1; probe.z = [0.55, -0.75]; }
+      probe.playing = !reduceMotion; $("probe-play").textContent = "Pause"; probe.needsDraw = true;
+      if (reduceMotion) { const p = exactPath(probe.z, probe.t, 0.02, 300).pop(); probe.z = [p[0], p[1]]; probe.t = 0.02; $("probe-play").textContent = "Follow the exact path"; }
+    });
+    $("probe-reset").addEventListener("click", () => { probe.playing = false; $("probe-play").textContent = "Follow the exact path"; probe.t = 1; probe.z = [0.55, -0.75]; probe.needsDraw = true; });
+    new IntersectionObserver((es) => { probe.visible = es[0].isIntersecting; probe.needsDraw = true; }, { rootMargin: "100px" }).observe($("fig-probe"));
+    new ResizeObserver(() => { probe.needsDraw = true; }).observe(cv);
+    requestAnimationFrame(probeFrame);
+  }
+
+  // ================================================================= charts (Figures 4 and 5)
+  function legend(container, keys, hidden, onToggle) {
+    container.innerHTML = "";
+    for (const k of keys) {
+      const b = document.createElement("button"); b.type = "button";
+      b.setAttribute("aria-pressed", String(!hidden.has(k)));
+      const key = k === "exact" ? `<span class="key dash"></span>` : `<span class="key" style="background:${COLOR[k]}"></span>`;
+      b.innerHTML = `${key}${NAME[k]}`;
+      b.addEventListener("click", () => { if (hidden.has(k)) hidden.delete(k); else hidden.add(k); onToggle(); });
+      container.appendChild(b);
+    }
+  }
+  function logTicks(lo, hi) {
+    const out = [];
+    for (let e = Math.floor(Math.log10(lo)); e <= Math.ceil(Math.log10(hi)); e++)
+      for (const m of [1, 2, 5]) { const v = m * Math.pow(10, e); if (v >= lo * 0.999 && v <= hi * 1.001) out.push(v); }
+    return out;
+  }
+  const tickLabel = (v) => (v >= 1 ? String(+v.toFixed(0)) : String(+v.toPrecision(1)));
+
+  // ---------- Figure 5: error vs evaluations
+  const stepsHidden = new Set();
+  function drawStepsChart() {
+    const svg = $("steps-chart"), ds = state.dataset, solver = state.solver, met = M(ds);
+    const W = 980, H = 400, ml = 64, mr = 28, mt = 18, mb = 52;
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.innerHTML = "";
+    const keys = [...MODELS, ...(met.models.exact ? ["exact"] : [])];
+    legend($("steps-legend"), keys, stepsHidden, drawStepsChart);
+    const Ks = DATA.config[solver === "euler" ? "euler_k" : "heun_k"], mult = solver === "euler" ? 1 : 2;
+    const xs = Ks.map((k) => k * mult);
+    let lo = met.floor * 0.7, hi = 0;
+    for (const k of keys) for (const K of Ks) { const v = met.models[k][solver][String(K)]; hi = Math.max(hi, v); lo = Math.min(lo, v * 0.85); }
+    hi *= 1.25;
+    const xmax = 128, X = (v) => ml + ((W - ml - mr - 18) * Math.log2(v)) / Math.log2(xmax);
+    const Y = (v) => mt + ((H - mt - mb) * (Math.log10(hi) - Math.log10(v))) / (Math.log10(hi) - Math.log10(lo));
+    const grid = el("g", { class: "grid" }, svg), axis = el("g", { class: "axis" }, svg);
+    // floor band
+    el("rect", { class: "floor", x: ml, width: W - ml - mr, y: Y(met.floor), height: H - mb - Y(met.floor) }, svg);
+    el("line", { class: "floorline", x1: ml, x2: W - mr, y1: Y(met.floor), y2: Y(met.floor) }, svg);
+    const fl = el("text", { class: "lab", x: W - mr - 6, y: Y(met.floor) + 15, "text-anchor": "end" }, svg);
+    fl.textContent = `sampling floor ${fmt(met.floor)}`;
+    for (const v of logTicks(lo, hi)) {
+      el("line", { x1: ml, x2: W - mr, y1: Y(v), y2: Y(v) }, grid);
+      const t = el("text", { x: ml - 8, y: Y(v) + 4, "text-anchor": "end" }, axis); t.textContent = tickLabel(v);
+    }
+    for (let v = 1; v <= xmax; v *= 2) {
+      el("line", { x1: X(v), x2: X(v), y1: mt, y2: H - mb }, grid);
+      const t = el("text", { x: X(v), y: H - mb + 18, "text-anchor": "middle" }, axis); t.textContent = v;
+    }
+    el("line", { x1: ml, x2: W - mr, y1: H - mb, y2: H - mb }, axis);
+    const xt = el("text", { class: "title", x: (ml + W - mr) / 2, y: H - 10, "text-anchor": "middle" }, svg);
+    xt.textContent = solver === "euler" ? "network evaluations (= Euler steps)" : "network evaluations (2 per Heun step)";
+    const yt = el("text", { class: "title", x: 14, y: (mt + H - mb) / 2, transform: `rotate(-90 14 ${(mt + H - mb) / 2})`, "text-anchor": "middle" }, svg);
+    yt.textContent = "sample error (sliced Wasserstein)";
+    const series = {};
+    for (const k of keys) {
+      if (stepsHidden.has(k)) continue;
+      const pts = Ks.map((K, i) => [X(xs[i]), Y(met.models[k][solver][String(K)])]);
+      const p = el("path", { class: "series", d: "M" + pts.map((q) => q.join(",")).join("L"), stroke: COLOR[k] }, svg);
+      if (k === "exact") p.setAttribute("stroke-dasharray", "6 5");
+      series[k] = p;
+      for (let i = 0; i < pts.length; i++) {
+        const c = el("circle", { class: "dot", cx: pts[i][0], cy: pts[i][1], r: 4, fill: COLOR[k] }, svg);
+        c.style.cursor = solver === "euler" ? "pointer" : "default";
+        c.addEventListener("click", () => {
+          if (solver !== "euler") return;
+          const K = Ks[i];
+          if (STEP_CHOICES.includes(K)) { setState({ steps: K }); flash(`Figure 1 now uses ${K} step${K > 1 ? "s" : ""}.`); }
+          else flash(`Figure 1 offers 1, 2, 3, 4, 6, 8, 16, 32, 64 or 128 steps.`);
+        });
+      }
+    }
+    // direct labels at the one-step end, only where they do not collide
+    const placed = [];
+    for (const k of ["fm", "rf2", "ot", "rf3", "exact"]) {
+      if (!keys.includes(k) || stepsHidden.has(k)) continue;
+      const y = Y(met.models[k][solver][String(Ks[0])]) - 8;
+      if (placed.some((p) => Math.abs(p - y) < 15)) continue;
+      const t = el("text", { class: "lab", x: X(xs[0]) + 10, y }, svg); t.textContent = NAME[k]; placed.push(y);
+    }
+    // hover layer
+    const cross = el("line", { class: "cross", y1: mt, y2: H - mb, opacity: 0 }, svg);
+    const hit = el("rect", { x: ml, y: mt, width: W - ml - mr, height: H - mt - mb, fill: "transparent" }, svg);
+    const tip = $("steps-tip");
+    const show = (clientX) => {
+      const r = svg.getBoundingClientRect(), x = ((clientX - r.left) / r.width) * W;
+      let bi = 0, bd = Infinity; xs.forEach((v, i) => { const d = Math.abs(X(v) - x); if (d < bd) { bd = d; bi = i; } });
+      cross.setAttribute("x1", X(xs[bi])); cross.setAttribute("x2", X(xs[bi])); cross.setAttribute("opacity", 1);
+      const rows = keys.filter((k) => !stepsHidden.has(k)).map((k) => ({ k, v: met.models[k][solver][String(Ks[bi])] })).sort((a, b) => a.v - b.v);
+      tip.innerHTML = `<b>${xs[bi]} evaluation${xs[bi] > 1 ? "s" : ""}</b> (${Ks[bi]} ${solver === "euler" ? "Euler" : "Heun"} step${Ks[bi] > 1 ? "s" : ""})` +
+        rows.map(({ k, v }) => `<div class="r"><span><span class="key${k === "exact" ? " dash" : ""}" style="${k === "exact" ? "" : `background:${COLOR[k]}`}"></span>${NAME[k]}</span><span>${fmt(v)}</span></div>`).join("") +
+        `<div class="r"><span>Sampling floor</span><span>${fmt(met.floor)}</span></div>`;
+      const px = (X(xs[bi]) / W) * r.width, wrap = svg.parentElement.getBoundingClientRect();
+      tip.style.left = `${Math.min(px + 14, wrap.width - tip.offsetWidth - 4)}px`; tip.style.top = `12px`; tip.style.opacity = 1;
+    };
+    hit.addEventListener("pointermove", (e) => show(e.clientX));
+    hit.addEventListener("pointerleave", () => { tip.style.opacity = 0; cross.setAttribute("opacity", 0); });
+    hit.addEventListener("click", (e) => {
+      const r = svg.getBoundingClientRect(), x = ((e.clientX - r.left) / r.width) * W;
+      let bi = 0, bd = Infinity; xs.forEach((v, i) => { const d = Math.abs(X(v) - x); if (d < bd) { bd = d; bi = i; } });
+      if (solver === "euler" && STEP_CHOICES.includes(Ks[bi])) { setState({ steps: Ks[bi] }); flash(`Figure 1 now uses ${Ks[bi]} step${Ks[bi] > 1 ? "s" : ""}.`); }
+    });
+    svg.after(tip);
+    stepsTable(keys, Ks, xs, solver, met);
+    geomTable();
+  }
+  let flashTimer = 0;
+  function flash(msg) {
+    let n = $("steps-flash");
+    if (!n) { n = document.createElement("div"); n.id = "steps-flash"; n.className = "status"; n.setAttribute("role", "status"); $("steps-chart").parentElement.after(n); }
+    n.textContent = msg; clearTimeout(flashTimer); flashTimer = setTimeout(() => (n.textContent = ""), 3500);
+  }
+  function stepsTable(keys, Ks, xs, solver, met) {
+    let h = `<table><thead><tr><th>Evaluations</th>${keys.map((k) => `<th>${NAME[k]}</th>`).join("")}</tr></thead><tbody>`;
+    Ks.forEach((K, i) => { h += `<tr><td>${xs[i]}</td>${keys.map((k) => `<td>${fmt(met.models[k][solver][String(K)])}</td>`).join("")}</tr>`; });
+    h += `</tbody></table>`;
+    $("steps-table").innerHTML = h;
+  }
+  function geomTable() {
+    const ds = state.dataset, met = M(ds), keys = [...MODELS, ...(met.models.exact ? ["exact"] : [])];
+    const evals = DATA.config.n_pairs * DATA.config.pair_rk4_steps * 4;
+    const extra = { fm: "none", rf2: `${(evals / 1e6).toFixed(0)}M evaluations`, rf3: `${(2 * evals / 1e6).toFixed(0)}M evaluations`, ot: "an assignment per batch", exact: "closed form" };
+    let h = `<table><caption>${DATA.datasets[ds].label}</caption><thead><tr><th>Model</th><th>Extra length</th><th>Straightness</th><th>Error, 1 step</th><th>Error, 4 steps</th><th>Error, 128 steps</th><th>Training time</th><th>Extra work before training</th></tr></thead><tbody>`;
+    for (const k of keys) {
+      const m = met.models[k];
+      h += `<tr><td><span class="key${k === "exact" ? " dash" : ""}" style="${k === "exact" ? "" : `background:${COLOR[k]}`};margin-right:0.5rem"></span>${NAME[k]}</td>` +
+        `<td>${(100 * m.excess_length).toFixed(1)}%</td><td>${m.straightness.toFixed(4)}</td><td>${fmt(m.euler["1"])}</td><td>${fmt(m.euler["4"])}</td><td>${fmt(m.euler["128"])}</td>` +
+        `<td>${m.train_seconds ? `${m.train_seconds.toFixed(0)} s` : "none"}</td><td>${extra[k]}</td></tr>`;
+    }
+    $("geom-table").innerHTML = h + `</tbody></table>`;
+  }
+  function setupSteps() {
+    makeSwatches($("steps-data"));
+    for (const b of $("steps-solver").children) b.addEventListener("click", () => {
+      setState({ solver: b.dataset.v });
+      for (const c of $("steps-solver").children) c.setAttribute("aria-pressed", String(c.dataset.v === state.solver));
+    });
+    onState((p) => { if ("dataset" in p || "solver" in p) drawStepsChart(); });
+    drawStepsChart();
+  }
+
+  // ---------- Figure 4: training loss
+  const lossHidden = new Set();
+  function drawLossChart() {
+    const svg = $("loss-chart"), ds = state.dataset, logs = DATA.logs[ds], met = M(ds);
+    const W = 980, H = 360, ml = 64, mr = 28, mt = 18, mb = 52;
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.innerHTML = "";
+    legend($("loss-legend"), MODELS, lossHidden, drawLossChart);
+    let lo = Infinity, hi = 0, smax = 0;
+    for (const k of MODELS) { for (const v of logs[k].loss) { lo = Math.min(lo, v); hi = Math.max(hi, v); } smax = Math.max(smax, logs[k].step[logs[k].step.length - 1]); }
+    if (met.irreducible_loss) hi = Math.max(hi, met.irreducible_loss);
+    lo *= 0.7; hi *= 1.5;
+    const X = (s) => ml + ((W - ml - mr) * s) / smax;
+    const Y = (v) => mt + ((H - mt - mb) * (Math.log10(hi) - Math.log10(v))) / (Math.log10(hi) - Math.log10(lo));
+    const grid = el("g", { class: "grid" }, svg), axis = el("g", { class: "axis" }, svg);
+    const lt = logTicks(lo, hi), lead = (v) => Math.round(v / Math.pow(10, Math.floor(Math.log10(v) + 1e-9)));
+    for (const v of lt.filter((v) => lt.length < 9 || lead(v) === 1)) {
+      el("line", { x1: ml, x2: W - mr, y1: Y(v), y2: Y(v) }, grid);
+      const t = el("text", { x: ml - 8, y: Y(v) + 4, "text-anchor": "end" }, axis); t.textContent = tickLabel(v);
+    }
+    for (let s = 0; s <= smax; s += 1000) {
+      const t = el("text", { x: X(s), y: H - mb + 18, "text-anchor": "middle" }, axis); t.textContent = s.toLocaleString("en-US");
+    }
+    el("line", { x1: ml, x2: W - mr, y1: H - mb, y2: H - mb }, axis);
+    const xt = el("text", { class: "title", x: (ml + W - mr) / 2, y: H - 10, "text-anchor": "middle" }, svg); xt.textContent = "training step";
+    const yt = el("text", { class: "title", x: 14, y: (mt + H - mb) / 2, transform: `rotate(-90 14 ${(mt + H - mb) / 2})`, "text-anchor": "middle" }, svg);
+    yt.textContent = "training loss (log scale)";
+    if (met.irreducible_loss) {
+      const y = Y(met.irreducible_loss);
+      el("line", { x1: ml, x2: W - mr, y1: y, y2: y, stroke: INK.ink, "stroke-width": 1.3, "stroke-dasharray": "6 5" }, svg);
+      const t = el("text", { class: "lab", x: ml + 10, y: y + 17 }, svg);
+      t.textContent = `lowest loss any network can reach with random pairs: ${met.irreducible_loss.toFixed(2)}`;
+    }
+    for (const k of MODELS) {
+      if (lossHidden.has(k)) continue;
+      const L = logs[k], d = L.step.map((s, i) => `${i ? "L" : "M"}${X(s).toFixed(1)},${Y(L.loss[i]).toFixed(1)}`).join("");
+      el("path", { class: "series", d, stroke: COLOR[k] }, svg);
+      const last = L.loss.length - 1;
+      el("circle", { class: "dot", cx: X(L.step[last]), cy: Y(L.loss[last]), r: 4, fill: COLOR[k] }, svg);
+    }
+    // labels at the right ends where they do not collide
+    const ends = MODELS.filter((k) => !lossHidden.has(k)).map((k) => ({ k, y: Y(logs[k].loss[logs[k].loss.length - 1]), x: X(logs[k].step[logs[k].step.length - 1]) })).sort((a, b) => a.y - b.y);
+    let lastY = -Infinity;
+    for (const e of ends) {
+      if (e.y - lastY < 15) continue;
+      const t = el("text", { class: "lab", x: e.x - 8, y: e.y - 9, "text-anchor": "end" }, svg); t.textContent = NAME[e.k]; lastY = e.y;
+    }
+    const cross = el("line", { class: "cross", y1: mt, y2: H - mb, opacity: 0 }, svg);
+    const hit = el("rect", { x: ml, y: mt, width: W - ml - mr, height: H - mt - mb, fill: "transparent" }, svg);
+    const tip = $("loss-tip");
+    hit.addEventListener("pointermove", (e) => {
+      const r = svg.getBoundingClientRect(), s = clamp((((e.clientX - r.left) / r.width) * W - ml) / (W - ml - mr), 0, 1) * smax;
+      cross.setAttribute("x1", X(s)); cross.setAttribute("x2", X(s)); cross.setAttribute("opacity", 1);
+      const rows = MODELS.filter((k) => !lossHidden.has(k)).map((k) => {
+        const L = logs[k]; let bi = 0, bd = Infinity; L.step.forEach((v, i) => { const d = Math.abs(v - s); if (d < bd) { bd = d; bi = i; } });
+        return { k, v: s <= L.step[L.step.length - 1] + 50 ? L.loss[bi] : null };
+      });
+      tip.innerHTML = `<b>Step ${Math.round(s / 50) * 50}</b>` + rows.map(({ k, v }) => `<div class="r"><span><span class="key" style="background:${COLOR[k]}"></span>${NAME[k]}</span><span>${v == null ? "ended" : v < 0.01 ? v.toExponential(1) : v.toFixed(3)}</span></div>`).join("");
+      const px = (X(s) / W) * r.width, wrap = svg.parentElement.getBoundingClientRect();
+      tip.style.left = `${Math.min(px + 14, wrap.width - tip.offsetWidth - 4)}px`; tip.style.top = `12px`; tip.style.opacity = 1;
+    });
+    hit.addEventListener("pointerleave", () => { tip.style.opacity = 0; cross.setAttribute("opacity", 0); });
+    svg.after(tip);
+  }
+  function setupLoss() {
+    makeSwatches($("loss-data"));
+    onState((p) => { if ("dataset" in p) drawLossChart(); });
+    drawLossChart();
+  }
+
+  // ---------------------------------------------------------------- boot
+  setupHero();
+  setupPairs();
+  setupProbe();
+  setupLoss();
+  setupSteps();
+})();

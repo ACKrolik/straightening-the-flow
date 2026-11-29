@@ -26,7 +26,8 @@ sys.path.insert(0, ".")
 from stflow import datasets as D
 from stflow.exact import ExactGMMVelocity
 from stflow.export import export_mlp, export_points, round_fp16
-from stflow.metrics import path_stats, segment_crossing_fraction, sliced_wasserstein, spacetime_near_collisions
+from stflow.metrics import path_stats, sliced_wasserstein
+from stflow.pairs import pair_report
 from stflow.sample import euler, heun, rk4
 from stflow.train import FixedPairs, IndependentPairs, MinibatchOTPairs, TrainConfig, train_velocity
 
@@ -66,13 +67,6 @@ def evaluate(f, eps, test, label):
           f"{100 * res['excess_length']:.1f}% ({time.time() - t0:.0f}s)", flush=True)
     return res
 
-
-def pair_geometry(noise_end, data_end):
-    p, q = noise_end.numpy(), data_end.numpy()
-    return {
-        "crossing_fraction": segment_crossing_fraction(p, q),
-        "near_collisions": spacetime_near_collisions(p, q, radius=0.05),
-    }
 
 
 def run(name):
@@ -118,12 +112,9 @@ def run(name):
     out["fm_one_step_to_mean"] = (one - test.mean(0)).norm(dim=1).mean().item()
     out["fm_one_step_spread"] = one.std(0).mean().item()
 
-    # geometry of the training pairs themselves
+    # geometry of the training pairs themselves (see stflow/pairs.py)
+    out["pairs"] = pair_report(name, nets["fm"])
     rnd_noise, rnd_data = D.noise(20_000, seed=21), D.sample(name, 20_000, seed=22)
-    out["pairs"]["independent"] = pair_geometry(rnd_noise, rnd_data)
-    out["pairs"]["reflow"] = pair_geometry(e1[:20_000], x1[:20_000])
-    ot_x, ot_e = MinibatchOTPairs(pool, seed=5)(512)
-    out["pairs"]["minibatch_ot"] = pair_geometry(ot_e, ot_x)
 
     # the exact optimal velocity, for datasets that are Gaussian mixtures
     if name in D.GMM:
