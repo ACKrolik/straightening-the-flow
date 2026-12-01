@@ -1,8 +1,10 @@
 # One-Step Sampling in Flow Matching
 
-Why do the samples from a flow-matching model bunch up in the middle of eight well-separated clusters when you take one Euler step? With independent training pairs, the noise at the start of sampling gives no information about its paired data point. The best one-step prediction is the mean of the data. Reflow pairs each starting point with the endpoint the first model generates from it. On these five datasets, that change makes the paths straighter and reduces one-step error.
+I built this for the Homework 5 mini-project in MIT 6.7960 (Deep Learning, fall 2026). It's an interactive look at one question: why does a single Euler step of a flow-matching model put almost every sample in the empty middle of eight well-separated clusters, and what does reflow change?
 
-[Open the interactive demo](https://ackrolik.github.io/straightening-the-flow/). Start with eight Gaussians and switch from one Euler step to 16. The faint background points show the target distribution, and both models start from the same noise. For offline use, download [the standalone HTML](docs/index.html) and open it in a browser.
+With independent training pairs, the noise you start from says nothing about the data point it was paired with, so the best one-step guess is just the mean of the data. Reflow re-pairs each starting point with the endpoint the first model actually generates from it. On all five datasets I tried, that makes the paths much straighter and cuts the one-step error by more than a factor of 20.
+
+**[Open the interactive demo](https://ackrolik.github.io/straightening-the-flow/).** A good place to start is eight Gaussians, switching from one Euler step to 16. The faint background points are the target distribution, and both models start from the same noise. The page is a single file, so you can also download [the standalone HTML](docs/index.html) and open it offline.
 
 ![Flow matching concentrates near the center while reflow reaches the eight clusters.](assets/one-step.gif)
 
@@ -10,7 +12,7 @@ Why do the samples from a flow-matching model bunch up in the middle of eight we
 
 ## Results
 
-Each entry in the error columns is a sliced Wasserstein distance between 5,000 generated samples and 5,000 held-out points. Lower is better. The first numeric column compares two samples of real data to give a sense of scale.
+Every error below is a sliced Wasserstein distance between 5,000 generated samples and 5,000 held-out points (lower is better). For a sense of scale, the first numeric column compares two independent samples of real data.
 
 | Dataset | Two real samples | Flow matching, 1 step | Reflow, 1 step | Reflow twice, 1 step | Minibatch OT, 1 step | Flow matching, 128 steps | Extra path length, flow matching → reflow |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -20,7 +22,7 @@ Each entry in the error columns is a sliced Wasserstein distance between 5,000 g
 | Spiral | 0.022 | 0.907 | **0.033** | 0.033 | 0.037 | 0.034 | 219% → 0.03% |
 | Rings | 0.024 | 1.055 | **0.051** | 0.049 | 0.037 | 0.046 | 264% → 0.5% |
 
-On eight Gaussians, the exact velocity field and the learned field both give paths about 80% longer than the direct distance between their endpoints. Under the exact field, one Euler step maps every noise sample to the origin. The trained model lands an average of 0.055 units from the held-out mean. The additional training cost of reflow is 60,000 generated endpoints and 5,000 weight updates per round.
+On eight Gaussians, paths under the exact velocity field and under the learned one are both about 80% longer than the straight line between their endpoints. Under the exact field, one Euler step sends every noise sample to the origin. The trained model gets close to that: its one-step samples land 0.055 units from the held-out mean on average. Each round of reflow costs 60,000 generated endpoints plus 5,000 more weight updates.
 
 ![After six Euler steps, the flow-matching paths bend toward the clusters. The reflow paths are nearly straight.](assets/six-steps.png)
 
@@ -28,10 +30,10 @@ On eight Gaussians, the exact velocity field and the learned field both give pat
 
 ## Using the demo
 
-- **Figures 1–2.** Change the step count, then compare independent and reflow training pairs. Scrub through time to see which nearby points have different target velocities.
-- **Figure 3.** Drag the probe through the Gaussian mixture. The cross gives the endpoint of one Euler step. The curve follows the exact velocity field in many small numerical steps.
-- **Figures 4–5.** Compare prediction loss during training and sample error at a fixed number of network evaluations. The solver control changes Figure 5. The table includes each value.
-- **Figure 6.** Draw a target distribution or train on the preset smiley. A smaller model trains in the browser. Compare the endpoints after one and 32 steps.
+- **Figures 1–2.** Change the step count, then compare the two kinds of training pairs. Scrubbing through time shows where nearby points are asked to move in different directions.
+- **Figure 3.** Drag the probe around the Gaussian mixture. The cross marks where one Euler step lands, and the curve follows the exact velocity field in many small steps.
+- **Figures 4–5.** Training loss, and sample error at a fixed number of network evaluations. The solver toggle switches Figure 5 between Euler and Heun, and the table underneath has every value.
+- **Figure 6.** Draw your own target distribution, or use the smiley. A smaller model trains right in the browser, and you can compare its samples after 1 and 32 steps.
 
 ## Reproducing the experiments
 
